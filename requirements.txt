@@ -1,0 +1,14 @@
+# Tested set (Python 3.9-3.12). Install with: pip install -r requirements.txt
+mediapipe==0.10.21
+tensorflow==2.17.1
+numpy==1.26.4
+protobuf==4.25.9
+opencv-contrib-python==4.11.0.86
+pandas<2.3
+scikit-learn
+scikit-learn-intelex
+scikit-image
+matplotlib
+seaborn
+tqdm
+micromlgen
