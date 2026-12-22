@@ -1,0 +1,128 @@
+/*
+  gesture_cam - hand gesture recognition on an ESP32-S3 with an OV2640 camera
+
+  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> debounced gesture
+
+  Serial, 115200 baud:
+    FRAME  one line per frame, both decision layers side by side
+    GESTURE <name>   once, when a gesture has been stable for STABLE_FRAMES
+  Send 'c' or 's' to switch the deciding layer to CNN or SVM.
+
+  Board: ESP32S3 Dev Module, PSRAM "OPI PSRAM", Partition "Huge APP". Library: espdlx.
+*/
+#include <Arduino.h>
+#include "esp_camera.h"
+
+#include "pipeline.h"
+#include "model_gesture_cnn.h"
+#include "model_hand_detect.h"
+
+DecisionLayer decisionLayer = DECISION_SVM;   // starting layer
+
+#define STABLE_FRAMES 3
+#define HMIRROR       0      // set to 1 if indexleft / indexright come out swapped
+#define VFLIP         0      // set to 1 if the camera is mounted upside down
+#define PRINT_FRAMES  1
+
+// Send each gesture name to another device over Serial2
+#define USE_SERIAL2   0
+#define SERIAL2_BAUD  115200
+#define SERIAL2_RX    -1
+#define SERIAL2_TX    -1
+
+HandDetector *detector = nullptr;
+GestureCNN cnn;
+bool ready = false;
+
+static bool initCamera() {
+  camera_config_t c = {};
+  c.ledc_channel = LEDC_CHANNEL_0;
+  c.ledc_timer = LEDC_TIMER_0;
+  // pins carried over from the earlier sketches for this board
+  c.pin_d0 = 11; c.pin_d1 = 9;  c.pin_d2 = 8;  c.pin_d3 = 10;
+  c.pin_d4 = 12; c.pin_d5 = 18; c.pin_d6 = 17; c.pin_d7 = 16;
+  c.pin_xclk = 15; c.pin_pclk = 13; c.pin_vsync = 6; c.pin_href = 7;
+  c.pin_sccb_sda = 4; c.pin_sccb_scl = 5;
+  c.pin_pwdn = -1; c.pin_reset = -1;
+  c.xclk_freq_hz = 10000000;
+  c.pixel_format = PIXFORMAT_RGB565;
+  c.frame_size = FRAMESIZE_QVGA;
+  c.fb_count = 2;
+  c.fb_location = CAMERA_FB_IN_PSRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;
+  esp_err_t err = esp_camera_init(&c);
+  if (err != ESP_OK) {
+    Serial.printf("ERR camera init 0x%x\n", (unsigned)err);
+    return false;
+  }
+  sensor_t *s = esp_camera_sensor_get();
+  s->set_hmirror(s, HMIRROR);
+  s->set_vflip(s, VFLIP);
+  return true;
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(1500);
+#if USE_SERIAL2
+  Serial2.begin(SERIAL2_BAUD, SERIAL_8N1, SERIAL2_RX, SERIAL2_TX);
+#endif
+  if (!psramFound()) { Serial.println("ERR no PSRAM: set Tools > PSRAM > OPI PSRAM"); return; }
+  if (!cnn.load(gesture_cnn_espdl)) { Serial.println("ERR gesture model does not match decision_weights.h"); return; }
+  Serial.println(cnn.selfTest() ? "SELFTEST PASS" : "SELFTEST FAIL");
+  detector = new HandDetector(hand_detect_espdl);
+  if (!initCamera()) return;
+  ready = true;
+  Serial.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
+}
+
+void loop() {
+  if (!ready) { delay(1000); return; }
+  while (Serial.available()) {
+    int ch = Serial.read();
+    if (ch != 'c' && ch != 's') continue;
+    decisionLayer = ch == 's' ? DECISION_SVM : DECISION_CNN;
+    Serial.printf("DECISION %s\n", ch == 's' ? "SVM" : "CNN");
+  }
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) { Serial.println("ERR no frame"); delay(100); return; }
+
+  uint32_t t0 = millis();
+  dl::image::img_t img = {};
+  img.data = fb->buf;
+  img.width = fb->width;
+  img.height = fb->height;
+  img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
+  auto &hands = detector->run(img);          // best hand first
+  uint32_t tDet = millis() - t0;
+
+  int cls = CLASS_NONE;
+  if (!hands.empty()) {
+    float f[NUM_FEATURES], pCnn, sSvm;
+    t0 = millis();
+    cnn.run(fb->buf, fb->width, fb->height, hands.front().box.data(), f);
+    uint32_t tCnn = millis() - t0;
+    int byCnn = decide(DECISION_CNN, f, &pCnn), bySvm = decide(DECISION_SVM, f, &sSvm);
+    cls = decisionLayer == DECISION_SVM ? bySvm : byCnn;
+#if PRINT_FRAMES
+    const auto &b = hands.front().box;
+    Serial.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u ms\n", hands.front().score,
+                  b[0], b[1], b[2], b[3], LABELS[byCnn], pCnn, LABELS[bySvm], sSvm, (unsigned)tDet, (unsigned)tCnn);
+#endif
+  }
+  esp_camera_fb_return(fb);
+
+  static int last = CLASS_NONE, stable = 0, sent = CLASS_NONE;
+  stable = cls == last ? stable + 1 : 1;
+  last = cls;
+  if (stable >= STABLE_FRAMES && cls != sent) {
+    sent = cls;
+    if (cls != CLASS_NONE) {
+      Serial.printf("GESTURE %s\n", LABELS[cls]);
+#if USE_SERIAL2
+      Serial2.println(LABELS[cls]);
+#endif
+    }
+  }
+}

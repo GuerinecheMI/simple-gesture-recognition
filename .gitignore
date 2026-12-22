@@ -7,3 +7,12 @@ __pycache__/
 venv/
 .env
 .DS_Store
+
+# Photos of people stay local
+data/
+img/
+*.npz
+build/
+models/*.info
+models/*.json
+!models/labels.json

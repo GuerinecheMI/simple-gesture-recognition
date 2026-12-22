@@ -1,90 +1,90 @@
-# Simple Gesture Recognition
+# ESP32-S3 gesture recognition
 
-This repository contains a lightweight hand-gesture recognition pipeline built around MediaPipe landmark extraction and small machine-learning models for embedded deployment.
+Recognises **like, dislike, stop, indexleft, indexright** (and "none") on an ESP32-S3 with an OV2640 camera.
+Everything runs on the board.
 
-The source dataset is expected to use names like:
-
-```text
-train_val_like
-train_val_dislike
-train_val_stop
-train_val_indexleft
-train_val_indexright
+```
+camera 320x240 -> hand detector -> square crop -> CNN (INT8) -> decision layer -> GESTURE like
+                  Espressif esp-dl                 96x96, 128 features  CNN or SVM
 ```
 
-Typical structure:
+The older landmark-based version (`train_rf.py`, `train_mlp_cnn.py`, `gesture_common.py`, `split_dataset.py`)
+is still here; the firmware does not use it.
 
-```text
-~/Desktop/model/
-├── img/
-│   ├── source/
-│   │   ├── train_val_like/
-│   │   ├── train_val_dislike/
-│   │   ├── train_val_stop/
-│   │   ├── train_val_indexleft/
-│   │   ├── train_val_indexright/
-│   │   └── ...
-│   ├── train/
-│   │   ├── like/
-│   │   ├── dislike/
-│   │   ├── stop/
-│   │   ├── indexleft/
-│   │   └── indexright/
-│   └── test/
-│       ├── like/
-│       ├── dislike/
-│       ├── stop/
-│       ├── indexleft/
-│       └── indexright/
-├── cache/
-├── backup/
-└── hand_landmarker.task
+## Flash it
+
+Needs an ESP32-S3 with 8 MB flash and OPI PSRAM, and the `esp32` boards package from Arduino IDE.
+
+```powershell
+.\flash.ps1
 ```
 
-## Included scripts
+Then open the serial monitor at 115200 baud:
 
-- `split_dataset.py` : splits images into train/test folders per class.
-- `gesture_common.py` : shared MediaPipe extraction, caching, plots, and export helpers.
-- `train_rf.py` : Random Forest training and ESP32 header export.
-- `train_mlp_cnn.py` : hybrid MLP + 1D-CNN training and TFLite export.
-- `requirements.txt` : dependency list.
-
-## Quick start
-
-1. Put your source folders under `~/Desktop/model/img/source`.
-2. Use folder names like `train_val_like`, `train_val_dislike`, etc.
-3. Install dependencies:
-
-```bash
-pip install -r requirements.txt
+```
+SELFTEST PASS
+READY, free PSRAM ...
+FRAME hand 0.82 [101 85 212 196] | cnn like 0.97 | svm like +1.10 | ...
+GESTURE like
 ```
 
-4. Split the images:
+Send `c` or `s` to let the CNN or the SVM layer decide. Both are printed on every frame.
 
-```bash
-python split_dataset.py
+**From Arduino IDE:** install the `espdlx` library, open `firmware/gesture_cam/gesture_cam.ino`, choose
+*ESP32S3 Dev Module*, PSRAM = *OPI PSRAM*, Partition Scheme = *Huge APP*, Flash Size = *8MB*, Flash Mode = *QIO*.
+The prebuilt file prints on the board's UART port. If you only have the S3's native USB port, set
+*USB CDC On Boot = Enabled* and upload from the IDE.
+
+| Problem | Fix |
+|---|---|
+| left and right swapped | `HMIRROR 1` in `gesture_cam.ino` |
+| `ERR camera init` | change the pins in `initCamera()` to match your board |
+| `SELFTEST FAIL` | the board does not reproduce the PC result: check PSRAM and the espdlx version (1.2.0) |
+| keeps restarting | Flash Mode must be QIO unless the board really has octal flash |
+
+## The two decision layers
+
+The CNN turns each crop into 128 numbers. Either layer then computes `score[c] = dot(W[c], features) + B[c]`
+and takes the highest score:
+
+- **CNN layer**: trained with the network; softmax probability, below 0.60 becomes "none".
+- **SVM layer**: a linear one-vs-rest SVM (scikit-learn) trained on the same features; if no class scores above 0,
+  the answer is "none".
+
+The arithmetic is the same size, so the SVM costs no extra time. See `decide()` in `pipeline.h`.
+
+## Measured results
+
+INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board.**
+
+| Test | CNN layer | SVM layer |
+|---|---|---|
+| Hand crops, last fifth of each recording (707) | 97.2% | 97.2% |
+| Full camera frames, same split (108): right gesture | 78.7% | 80.6% |
+| ... wrong gesture | 0 | 0 |
+| Scenes without a hand (601, mostly seen in training): false gestures | 1 | 2 |
+
+The frames without an answer are mostly the detector missing a hand held in front of a face (`indexright`: 7 of 22).
+The detector threshold (0.15) was chosen on these same 108 frames, so expect slightly less elsewhere.
+
+**It is reliable only in conditions like its training data.** That data is two recordings in two rooms. Trained on one
+room and tested on the other, accuracy falls below 50% on most gestures, and most errors are "none". For a new place or camera, record there and retrain.
+
+## Retrain
+
+Images are not in this repository. In a Python environment with `torch onnx esp-ppq scikit-learn opencv-python`:
+
+```powershell
+python prepare_crops.py --tight D:\img --frames D:\img\source --frames-mirrored
+python train.py
+python tools/make_headers.py
+python tools/evaluate.py D:\img\source --mirrored
 ```
 
-If your dataset is not in the default location, either pass `--src` or edit the `DEFAULT_SRC` value in the script:
+Then compile and upload. Images use the un-mirrored camera view: `indexleft` means the person's own left.
+`python train.py --holdout tight` (or `frames`) repeats the unseen-room test.
 
-```bash
-python split_dataset.py --src "D:/somewhere/my_dataset" --clean
-```
+## Credits
 
-5. Train a model:
-
-```bash
-python train_rf.py
-```
-
-or
-
-```bash
-python train_mlp_cnn.py
-```
-
-## Notes
-
-- Folder names must match the pattern `train_val_<class>`.
-- The code will also accept flat files like `train_val_like_001.jpg`.
-- This is the initial version 1 baseline for the project.
+`models/espdet_pico_224_224_hand.espdl` is from [espressif/esp-dl](https://github.com/espressif/esp-dl/tree/master/models/hand_detect)
+(MIT, see `models/LICENSE.esp-dl`). Inference uses [espdlx](https://github.com/salernosimone/arduino-espdlx) (MIT).

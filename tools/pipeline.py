@@ -1,0 +1,84 @@
+"""
+pipeline.py - PC copy of firmware/gesture_cam: same resize, crop and thresholds as pipeline.h.
+Keep the constants in step with the firmware.
+"""
+import cv2
+import numpy as np
+import torch
+
+from espdl_sim import EspdlModel
+
+DET_SIZE, CLS_SIZE = 224, 96
+DET_THR = 0.15          # firmware: DET_SCORE_THR
+CROP_SCALE = 1.25       # firmware: CROP_SCALE
+
+
+def imread_rgb(path):
+    im = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+
+
+def to_camera(rgb):
+    """what the OV2640 delivers: 320x240 RGB565, expanded back to 8 bits"""
+    im = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+    r, g, b = im[..., 0] >> 3, im[..., 1] >> 2, im[..., 2] >> 3
+    return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
+
+
+def letterbox(im):
+    """esp-dl ImagePreprocessor: nearest-neighbour, centred, grey 114 border"""
+    h, w = im.shape[:2]
+    s = min(DET_SIZE / w, DET_SIZE / h)
+    nw, nh = int(w * s), int(h * s)
+    x0, y0 = (DET_SIZE - nw) // 2, (DET_SIZE - nh) // 2
+    xs = np.minimum((np.arange(nw) * (w / nw)).astype(int), w - 1)
+    ys = np.minimum((np.arange(nh) * (h / nh)).astype(int), h - 1)
+    out = np.full((DET_SIZE, DET_SIZE, 3), 114, np.uint8)
+    out[y0:y0 + nh, x0:x0 + nw] = im[ys][:, xs]
+    return out, (w / nw, h / nh, x0, y0)
+
+
+def square_crop(im, box, scale=CROP_SCALE):
+    """square around the box centre, black outside the frame, box-average resize to 96x96"""
+    h, w = im.shape[:2]
+    side = max(int(max(box[2] - box[0], box[3] - box[1]) * scale), 16)
+    x0, y0 = (box[0] + box[2]) // 2 - side // 2, (box[1] + box[3]) // 2 - side // 2
+    a = [i * side // CLS_SIZE for i in range(CLS_SIZE + 1)]
+    pad = np.zeros((side, side, 3), np.float64)
+    sx0, sy0, sx1, sy1 = max(x0, 0), max(y0, 0), min(x0 + side, w), min(y0 + side, h)
+    pad[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = im[sy0:sy1, sx0:sx1]
+    ii = np.pad(pad.cumsum(0).cumsum(1), ((1, 0), (1, 0), (0, 0)))
+    lo = np.array(a[:-1])
+    hi = np.maximum(np.array(a[1:]), lo + 1)
+    area = ((hi - lo)[:, None] * (hi - lo)[None])[..., None]
+    s = ii[hi][:, hi] - ii[lo][:, hi] - ii[hi][:, lo] + ii[lo][:, lo]
+    return s / area
+
+
+class Pipeline:
+    def __init__(self, det_path, cls_path, labels):
+        self.det, self.cls, self.labels = EspdlModel(det_path), EspdlModel(cls_path), labels
+
+    def detect(self, cam):
+        """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
+        lb, (sx, sy, bx, by) = letterbox(cam)
+        o = self.det.run(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None])
+        best, box = -1.0, None
+        for s in range(3):
+            sc, bb, st = torch.sigmoid(o[f"score{s}"][0, 0]), o[f"box{s}"][0], 8 << s
+            y, x = divmod(int(sc.argmax()), sc.shape[1])
+            if float(sc[y, x]) > best:
+                best = float(sc[y, x])
+                cx, cy, b = x * st + st // 2, y * st + st // 2, bb[:, y, x].tolist()
+                box = [int((cx - b[0] * st - bx) * sx), int((cy - b[1] * st - by) * sy),
+                       int((cx + b[2] * st - bx) * sx), int((cy + b[3] * st - by) * sy)]
+        if best < DET_THR:
+            return None, best
+        h, w = cam.shape[:2]
+        return [min(max(box[0], 0), w - 1), min(max(box[1], 0), h - 1),
+                min(max(box[2], 0), w - 1), min(max(box[3], 0), h - 1)], best
+
+    def features(self, crop):
+        """96x96 RGB 0..255 -> feature vector for the decision layers"""
+        x = torch.from_numpy((crop / 255.0 - 0.5) / 0.5).permute(2, 0, 1)[None]
+        return self.cls.run(x)["features"][0].numpy()
