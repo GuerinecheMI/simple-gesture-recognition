@@ -32,8 +32,7 @@ Send `c` or `s` to let the CNN or the SVM layer decide. Both are printed on ever
 
 **From Arduino IDE:** install the `espdlx` library, open `firmware/gesture_cam/gesture_cam.ino`, choose
 *ESP32S3 Dev Module*, PSRAM = *OPI PSRAM*, Partition Scheme = *Huge APP*, Flash Size = *8MB*, Flash Mode = *QIO*.
-The prebuilt file prints on the board's UART port. If you only have the S3's native USB port, set
-*USB CDC On Boot = Enabled* and upload from the IDE.
+Messages appear on both the UART port and the S3's native USB port, so either cable works.
 
 | Problem | Fix |
 |---|---|

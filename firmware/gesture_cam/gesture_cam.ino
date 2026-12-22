@@ -30,6 +30,27 @@ DecisionLayer decisionLayer = DECISION_SVM;   // starting layer
 #define SERIAL2_RX    -1
 #define SERIAL2_TX    -1
 
+// Everything is printed on both connectors: UART port (Serial0) and the S3's native USB port.
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+#define usbPort HWCDCSerial
+#else
+HWCDC usbPort;
+#endif
+class BothPorts : public Print {
+public:
+  void begin(unsigned long baud) {
+    Serial0.begin(baud);
+    usbPort.begin(baud);
+    usbPort.setTxTimeoutMs(0);   // never wait for a USB port nobody is reading
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *b, size_t n) override {
+    if (usbPort) usbPort.write(b, n);
+    return Serial0.write(b, n);
+  }
+  int read() { return usbPort.available() ? usbPort.read() : Serial0.read(); }   // -1 = nothing waiting
+} out;
+
 HandDetector *detector = nullptr;
 GestureCNN cnn;
 bool ready = false;
@@ -52,7 +73,7 @@ static bool initCamera() {
   c.grab_mode = CAMERA_GRAB_LATEST;
   esp_err_t err = esp_camera_init(&c);
   if (err != ESP_OK) {
-    Serial.printf("ERR camera init 0x%x\n", (unsigned)err);
+    out.printf("ERR camera init 0x%x\n", (unsigned)err);
     return false;
   }
   sensor_t *s = esp_camera_sensor_get();
@@ -62,31 +83,30 @@ static bool initCamera() {
 }
 
 void setup() {
-  Serial.begin(115200);
+  out.begin(115200);
   delay(1500);
 #if USE_SERIAL2
   Serial2.begin(SERIAL2_BAUD, SERIAL_8N1, SERIAL2_RX, SERIAL2_TX);
 #endif
-  if (!psramFound()) { Serial.println("ERR no PSRAM: set Tools > PSRAM > OPI PSRAM"); return; }
-  if (!cnn.load(gesture_cnn_espdl)) { Serial.println("ERR gesture model does not match decision_weights.h"); return; }
-  Serial.println(cnn.selfTest() ? "SELFTEST PASS" : "SELFTEST FAIL");
+  if (!psramFound()) { out.println("ERR no PSRAM: set Tools > PSRAM > OPI PSRAM"); return; }
+  if (!cnn.load(gesture_cnn_espdl)) { out.println("ERR gesture model does not match decision_weights.h"); return; }
+  out.println(cnn.selfTest() ? "SELFTEST PASS" : "SELFTEST FAIL");
   detector = new HandDetector(hand_detect_espdl);
   if (!initCamera()) return;
   ready = true;
-  Serial.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
+  out.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
 }
 
 void loop() {
   if (!ready) { delay(1000); return; }
-  while (Serial.available()) {
-    int ch = Serial.read();
+  for (int ch; (ch = out.read()) >= 0;) {
     if (ch != 'c' && ch != 's') continue;
     decisionLayer = ch == 's' ? DECISION_SVM : DECISION_CNN;
-    Serial.printf("DECISION %s\n", ch == 's' ? "SVM" : "CNN");
+    out.printf("DECISION %s\n", ch == 's' ? "SVM" : "CNN");
   }
 
   camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb) { Serial.println("ERR no frame"); delay(100); return; }
+  if (!fb) { out.println("ERR no frame"); delay(100); return; }
 
   uint32_t t0 = millis();
   dl::image::img_t img = {};
@@ -107,7 +127,7 @@ void loop() {
     cls = decisionLayer == DECISION_SVM ? bySvm : byCnn;
 #if PRINT_FRAMES
     const auto &b = hands.front().box;
-    Serial.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u ms\n", hands.front().score,
+    out.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u ms\n", hands.front().score,
                   b[0], b[1], b[2], b[3], LABELS[byCnn], pCnn, LABELS[bySvm], sSvm, (unsigned)tDet, (unsigned)tCnn);
 #endif
   }
@@ -119,7 +139,7 @@ void loop() {
   if (stable >= STABLE_FRAMES && cls != sent) {
     sent = cls;
     if (cls != CLASS_NONE) {
-      Serial.printf("GESTURE %s\n", LABELS[cls]);
+      out.printf("GESTURE %s\n", LABELS[cls]);
 #if USE_SERIAL2
       Serial2.println(LABELS[cls]);
 #endif
