@@ -4,6 +4,7 @@
 
 **Hand gestures recognised entirely on a small camera board. No PC, no cloud.**
 
+[![Version](https://img.shields.io/badge/version-1.0-6a4ce2)](CHANGELOG.md)
 ![Board](https://img.shields.io/badge/board-ESP32--S3-e7352c)
 ![Camera](https://img.shields.io/badge/camera-OV2640-257de0)
 ![Models](https://img.shields.io/badge/models-INT8-008a17)
@@ -102,6 +103,15 @@ On our own photos, each room scored by layers that never saw that room:
 > **Expect about 74% on the board, not 84%:** most of the photos are ready-made hand crops, which are easier. The settings
 > were chosen on these same photos, and the shipped layers learned from both rooms, so a third room is needed for an
 > unbiased figure. **Everything ran in an emulator so far, never on a physical board.**
+
+| Version | What changed | New room: crops / full frames |
+|---|---|:-:|
+| **1.0** | CNN trained on 4,324 people, second look for like / left / right | **87% / 74%** |
+| 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ¹ |
+| 0.2 | First version entirely on the board | 30% / 7% ¹ |
+| 0.1 | Landmark models in Python | – |
+
+¹ Full frames only where a hand was found.
 
 The whole story, with the attempts that failed, is in **[docs/ITERATIONS.md](docs/ITERATIONS.md)**.
 
