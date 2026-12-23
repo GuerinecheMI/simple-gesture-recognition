@@ -10,8 +10,8 @@
 
 #define DET_SCORE_THR 0.15f   // lower = finds more hands, more false boxes
 #define CROP_SCALE    1.40f   // crop side = longest box side x this (same as training)
-#define CNN_MIN_PROB  0.45f   // CNN layer: below this -> "none"
-#define SVM_MIN_SCORE -0.3f   // SVM layer: best score below this = no class claims it -> "none"
+#define CNN_MIN_PROB  0.0f    // CNN layer: below this -> "none" (0 = the "none" score alone decides)
+#define SVM_MIN_SCORE -9.0f   // SVM layer: best score below this -> "none" (the "none" score alone decides)
 #define CLS_SIZE      96
 
 enum DecisionLayer { DECISION_CNN, DECISION_SVM };
