@@ -26,14 +26,14 @@ ROOMS = ("hand crops", "full frames")
 T.NONE_WEIGHT = 1.0
 
 
-def tune(px, py, ox, oy, epochs, lr=1e-3, batch=64, share=0.45):
+def tune(px, py, ox, oy, epochs=0, lr=1e-3, batch=64, share=0.45, start=None, steps=0):
     """px, py: other people; ox, oy: our photos. share: part of every batch that is ours"""
-    c = torch.load(ROOT / "models/gesture_cnn_people.pt")
+    c = torch.load(start or ROOT / "models/gesture_cnn_people.pt")
     net, head = T.Backbone(c["ch"]), nn.Linear(c["ch"][-1], len(LABELS))
     net.load_state_dict(c["net"]), head.load_state_dict(c["head"])
     both = nn.ModuleList([net, head])
     ours = int(batch * share)
-    steps = epochs * (len(px) // (3 * (batch - ours)))              # a third of the other people per epoch
+    steps = steps or epochs * (len(px) // (3 * (batch - ours)))              # a third of the other people per epoch
     opt = torch.optim.AdamW(both.parameters(), lr=lr, weight_decay=2e-2)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=0.15)
     avg = torch.optim.swa_utils.AveragedModel(both)
