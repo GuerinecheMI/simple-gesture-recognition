@@ -145,8 +145,12 @@ def augment(x, y, pool=None):
     return finish(x), y
 
 
-def fit(x, y, ch, epochs, lr=2e-3, batch=32):
+def fit(x, y, ch, epochs, lr=2e-3, batch=32, start=None):
+    """start: file with a trained network to continue from"""
     net, head = Backbone(ch), nn.Linear(ch[-1], len(LABELS))
+    if start:
+        c = torch.load(start)
+        net.load_state_dict(c["net"]), head.load_state_dict(c["head"])
     drop = nn.Dropout(0.2)
     params = [*net.parameters(), *head.parameters()]
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=2e-2)
