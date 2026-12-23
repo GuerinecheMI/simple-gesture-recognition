@@ -1,25 +1,30 @@
-# ESP32-S3 gesture recognition
+<div align="center">
 
-Recognises **like, dislike, stop, indexleft, indexright** (and "none") on an ESP32-S3 with an OV2640 camera.
-Everything runs on the board.
+# ✋ ESP32-S3 gesture recognition
 
-```
-camera 320x240 -> hand detector -> square crop -> CNN (INT8) -> decision layer -> GESTURE like
-                  Espressif esp-dl                 96x96, 128 features  CNN or SVM
-```
+**Hand gestures recognised entirely on a small camera board. No PC, no cloud.**
 
-The older landmark-based version (`train_rf.py`, `train_mlp_cnn.py`, `gesture_common.py`, `split_dataset.py`)
-is still here; the firmware does not use it.
+![Board](https://img.shields.io/badge/board-ESP32--S3-e7352c)
+![Camera](https://img.shields.io/badge/camera-OV2640-257de0)
+![Models](https://img.shields.io/badge/models-INT8-008a17)
+![Firmware](https://img.shields.io/badge/firmware-3.5_MB_of_8_MB-666666)
 
-## Flash it
+👍 `like` · 👎 `dislike` · ✋ `stop` · 👈 👉 `indexleft` `indexright`
 
-Needs an ESP32-S3 with 8 MB flash and OPI PSRAM, and the `esp32` boards package from Arduino IDE.
+[Flash it](#-flash-it) · [How it works](#-how-it-works) · [Results](#-results) · [How we got here](docs/ITERATIONS.md) · [Simulate](#-simulate-it-without-a-board) · [Retrain](#-retrain)
+
+</div>
+
+## ⚡ Flash it
+
+You need an ESP32-S3 with **8 MB flash** and **OPI PSRAM**, an OV2640 camera, and the `esp32` boards package from
+Arduino IDE.
 
 ```powershell
 .\flash.ps1
 ```
 
-Then open the serial monitor at 115200 baud:
+Open the serial monitor at 115200 baud:
 
 ```
 SELFTEST PASS
@@ -28,92 +33,145 @@ FRAME hand 0.82 [101 85 212 196] | cnn like 0.97 | svm like +1.10 | ...
 GESTURE like
 ```
 
-Send `c` or `s` to let the CNN or the SVM layer decide. Both are printed on every frame.
+Send `c` or `s` to let the CNN or the SVM decide.
 
-**From Arduino IDE:** install the `espdlx` library, open `firmware/gesture_cam/gesture_cam.ino`, choose
-*ESP32S3 Dev Module*, PSRAM = *OPI PSRAM*, Partition Scheme = *Huge APP*, Flash Size = *8MB*, Flash Mode = *QIO*.
+<details>
+<summary><b>From Arduino IDE</b></summary>
+
+Install the `espdlx` library (1.2.0), open `firmware/gesture_cam/gesture_cam.ino` and choose:
+
+| Setting | Value |
+|---|---|
+| Board | ESP32S3 Dev Module |
+| PSRAM | OPI PSRAM |
+| Partition Scheme | Custom (uses `partitions.csv` in the sketch folder) |
+| Flash Size | 8MB |
+| Flash Mode | QIO |
+
 Messages appear on both the UART port and the S3's native USB port, so either cable works.
+</details>
+
+<details>
+<summary><b>Something is wrong</b></summary>
 
 | Problem | Fix |
 |---|---|
 | left and right swapped | `HMIRROR 1` in `gesture_cam.ino` |
 | `ERR camera init` | change the pins in `initCamera()` to match your board |
+| `ERR second look` | PSRAM is off, or too small |
 | `SELFTEST FAIL` | the board does not reproduce the PC result: check PSRAM and the espdlx version (1.2.0) |
 | keeps restarting | Flash Mode must be QIO unless the board really has octal flash |
+</details>
 
-## The two decision layers
+## 🧠 How it works
 
-The CNN turns each crop into 128 numbers. Either layer then computes `score[c] = dot(W[c], features) + B[c]`
-and takes the highest score:
+```mermaid
+flowchart LR
+    A["📷 Camera<br/>320x240"] --> B["Find the hand<br/><i>Espressif detector</i>"]
+    B --> C["Describe it<br/><i>our CNN, 128 numbers</i>"]
+    C --> D{"Decide<br/><i>CNN or SVM</i>"}
+    D -- "stop, dislike, none" --> F(["Gesture"])
+    D -- "like, left, right" --> E["Second look<br/><i>Espressif gesture network<br/>+ our layer</i>"]
+    E --> F
+```
 
-- **CNN layer**: trained with the network; softmax probability, below 0.45 becomes "none". This is the starting layer.
-- **SVM layer**: a linear one-vs-rest SVM (scikit-learn) trained on the same features; if no class scores above
-  -0.3, the answer is "none".
+- **Two separate deciders.** The CNN layer and the SVM are trained and used separately; you choose which one counts.
+- **Second look.** Our CNN is good at telling *whether* there is a gesture, but takes many pointing fingers for a thumb.
+  For like, left and right a second network looks as well and picks one of the three. It never adds a gesture.
+- **Three frames in a row** must agree before `GESTURE` is reported.
+- `indexleft` means **the person's own left**.
 
-The arithmetic is the same size, so the SVM costs no extra time. See `decide()` in `pipeline.h`.
+## 📊 Results
 
-## Measured results
+<div align="center"><img src="docs/accuracy.svg" alt="Right answers per iteration in a room not used in training. Final version: 87% on hand crops, 74% on full camera frames" width="760"></div>
 
-INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board**, only in
-[simulation](#simulate-it-without-a-board).
+On our own photos, each room scored by layers that never saw that room:
 
-| Test | CNN layer | SVM layer |
-|---|---|---|
-| Hand crops, last fifth of each recording (707) | 96.3% | 97.0% |
-| Full camera frames, same split (108): right gesture | 80.6% | 77.8% |
-| ... wrong gesture | 1 | 2 |
-| Scenes without a hand (601, mostly seen in training): false gestures | 10 | 12 |
-| Hand crops from a room left out of training, room A / room B: right gesture | 54% / 40% | 40% / 34% |
-| ... right when it answers | 85% / 80% | 78% / 83% |
+| | CNN | SVM |
+|---|:-:|:-:|
+| **All photos** (2,192) | **83.9%** | 81.8% |
+| Hand crops (1,642) | 87.1% | 85.0% |
+| **Full camera frames, start to finish** (550) | **74.4%** | 72.5% |
+| False gesture, whole photos without a hand (601) | 1.3% | 1.3% |
 
-The full-frame misses are mostly the detector losing a hand held in front of a face, or cutting off the finger
-(`indexright`: 8 of 22). The settings were chosen on these same recordings, so expect somewhat less elsewhere.
+| Full frames, CNN | stop | dislike | like | left | right |
+|---|:-:|:-:|:-:|:-:|:-:|
+| Right | 97% | 78% | 70% | 64% | 62% |
 
-What made the CNN hold up better in unseen rooms (right gestures were 30% / 7% before): every crop is levelled to the same
-brightness and contrast, on the board too; training swaps in other backgrounds, uses badly placed boxes and weighs
-"none" less. Tried without a net gain: random convolutions, Fourier mixing, focal loss, an RBF SVM, a wider CNN.
+> [!NOTE]
+> **Expect about 74% on the board, not 84%:** most of the photos are ready-made hand crops, which are easier. The settings
+> were chosen on these same photos, and the shipped layers learned from both rooms, so a third room is needed for an
+> unbiased figure. **Everything ran in an emulator so far, never on a physical board.**
 
-**A new room is still the weak point.** The training data is two recordings in two rooms. For a new place or camera,
-record there and retrain; that will help more than any setting.
+The whole story, with the attempts that failed, is in **[docs/ITERATIONS.md](docs/ITERATIONS.md)**.
 
-## Simulate it without a board
+## 🖥 Simulate it without a board
 
-Runs the compiled firmware in Espressif's QEMU and compares it with the Python pipeline on the same frame bytes.
+Runs the compiled firmware in Espressif's QEMU and compares every step with the Python copy, on the same frame bytes.
 Linux x86_64:
 
 ```bash
 sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev libgcrypt20-dev
-PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages in build/simtools (about 13 GB)
+PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages (about 13 GB)
 build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
+build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/*.jpg as 320x240 camera frames
 ```
 
-Or on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
+<details>
+<summary><b>What it checks</b></summary>
 
 - `firmware/sim_test` includes the unmodified `gesture_cam/pipeline.h` and reads frames from flash instead of a camera.
-- Compared exactly: the detector's six output tensors, box, crop and 128 features. Score and decisions: to rounding.
+- Compared exactly: the detector's six output tensors, box, both crops, the 128 CNN features and the 5,120 of the second
+  look. Scores and decisions: to rounding.
 - It also checks free memory over repeated frames, and that `gesture_cam` stops cleanly when there is no camera.
-- QEMU is built from source with `tools/qemu-esp32s3.patch`. The 20261109 release loads negative 40-bit values without
-  their sign (`EE.LD.ACCX.IP`), which makes the detector report a hand with score 1.00 in every frame.
+- QEMU is built from source with `tools/qemu-esp32s3.patch`, which fixes two instructions in the 20261109 release:
+  `EE.LD.ACCX.IP` dropped the sign of negative values (the detector then sees a hand in every frame), and saturating
+  additions stopped at -127 instead of -128.
+- It says nothing about camera image quality, pins, speed or power.
 
-It says nothing about camera image quality, pins, speed or accuracy.
+It can also run on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
+</details>
 
-## Retrain
+## 🔁 Retrain
 
-Images are not in this repository. In a Python environment with `torch onnx esp-ppq scikit-learn opencv-python`:
+Our photos are not in this repository. You need Python with `torch onnx esp-ppq scikit-learn opencv-python`, photos in
+the layout below, and the [HaGRID sample](https://huggingface.co/datasets/cj-mills/hagrid-sample-30k-384p) (1 GB).
 
-```powershell
-python prepare_crops.py --tight D:\img --frames D:\img\source --frames-mirrored
-python train.py
-python tools/make_headers.py
-python tools/evaluate.py D:\img\source --mirrored
+```
+img/train/<class>/*.jpg, img/test/<class>/*.jpg     hand crops
+img/source/train_val_<class>/*.jpg                  full camera frames
 ```
 
-Then compile and upload. Images use the un-mirrored camera view: `indexleft` means the person's own left.
-`python train.py --holdout tight` (or `frames`) repeats the unseen-room test.
+```powershell
+# 1. The CNN, on thousands of other people
+python tools/hagrid_crops.py hagrid-sample-30k-384p.zip
+python train.py --people data/hagrid.npz --save models/people_features.npz
+python tools/make_headers.py
 
-## Credits
+# 2. What both networks see in our photos (delete data/own_features.npz after changing the CNN or the photos)
+python tools/adapt_layers.py --tight img --frames img/source --frames-mirrored
+python tools/train_on_espressif.py --tight img --frames img/source --frames-mirrored
 
-`models/espdet_pico_224_224_hand.espdl` is from [espressif/esp-dl](https://github.com/espressif/esp-dl/tree/master/models/hand_detect)
-(MIT, see `models/LICENSE.esp-dl`). `models/mobilenetv2_0_5_128_128_gesture.espdl` is from
-[the same project](https://github.com/espressif/esp-dl/tree/master/models/hand_gesture_recognition) (MIT); only
-`tools/test_espressif.py` uses it, the firmware does not. Inference uses [espdlx](https://github.com/salernosimone/arduino-espdlx) (MIT).
+# 3. The final layers: prints the test on the room left out, then writes them into the firmware
+python tools/fit_layers.py img --write
+```
+
+Then compile and upload. More photos from new rooms, above all of pointing left and right, help more than any setting.
+
+## 📁 What is where
+
+| | |
+|---|---|
+| `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
+| `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
+| `models` | the three INT8 networks |
+| `tools` | training, testing, emulator |
+| `release` | firmware ready to flash |
+| `train_rf.py`, `train_mlp_cnn.py`, `gesture_common.py`, `split_dataset.py` | the first, landmark-based version; not used by the firmware |
+
+## 🙏 Credits
+
+- Hand detector and gesture network: [espressif/esp-dl](https://github.com/espressif/esp-dl) (MIT, see `models/LICENSE.esp-dl`)
+- Inference library: [espdlx](https://github.com/salernosimone/arduino-espdlx) (MIT)
+- Training photos of other people: [HaGRID](https://github.com/hukenovs/hagrid), via the
+  [30k sample](https://huggingface.co/datasets/cj-mills/hagrid-sample-30k-384p) (CC BY-SA 4.0). No photo is in this repository.
