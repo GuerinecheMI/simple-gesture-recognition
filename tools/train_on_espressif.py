@@ -6,8 +6,9 @@ Each result is for a room the layer was NOT trained on. Nothing leaves the PC an
 
     python tools/train_on_espressif.py --tight <img> --frames <img>/source --frames-mirrored
 
-The first run saves the network's outputs (numbers, no photos) in data/espressif_features2.npz; later runs reuse them.
-Delete that file after changing the photos.
+data/hagrid_features.npz (from tools/hagrid_features.py) adds thousands of other people to the training if present.
+The first run saves the network's outputs (numbers, no photos) in data/espressif_features2.npz and data/scenes.npz;
+later runs reuse them. Delete those files after changing the photos.
 """
 import argparse
 import sys
@@ -28,7 +29,6 @@ ROOMS = ("hand crops", "full frames")
 MAIN, COPY, MIRROR, HIDDEN, HIDDEN_MIRROR = range(5)
 # How the hand was found: the normal detector run; the same frame with a lower threshold; or enlarged parts of it
 NORMAL, LOW, ZOOM, MISSED = range(4)
-LOOKS = ("detector as now", "+ lower threshold on a miss", "+ enlarged parts on a miss")
 LOW_THR = 0.05
 WINDOWS = [(60, 45), (0, 0), (120, 0), (0, 90), (120, 90)]      # 200x150 parts: centre and corners
 _models = {}
@@ -45,6 +45,27 @@ def varied(im, box, rng, mirror):
     out = cv2.warpAffine(im, m, (128, 128), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP) / 255.0
     out = out ** np.exp(rng.uniform(-0.4, 0.4)) * rng.uniform(0.7, 1.25, 1) * rng.uniform(0.9, 1.1, 3)
     return out.clip(0, 1) * 255
+
+
+def gesture_net():
+    """Espressif's gesture network up to its last picture-shaped output (4x4 cells of 1280 numbers)"""
+    import torch
+    from espdl_sim import EspdlModel
+    if "net" not in _models:
+        torch.set_num_threads(1)
+        net = EspdlModel(ROOT / "models/mobilenetv2_0_5_128_128_gesture.espdl")
+        k = [n[0] for n in net.nodes].index("GlobalAveragePool")
+        net.outputs, net.nodes = [net.nodes[k][1][0]], net.nodes[:k]
+        _models["net"] = net
+    return _models["net"]
+
+
+def run_net(net, crops):
+    """128x128 RGB crops -> int8 features averaged over each quarter of the crop: n,2,2,1280"""
+    import torch
+    x = torch.from_numpy(np.stack([(c - MEAN) / STD for c in crops]).transpose(0, 3, 1, 2))
+    f = next(iter(net.run_int(net.quantize(x)).values()))
+    return torch.nn.functional.adaptive_avg_pool2d(f, 2).permute(0, 2, 3, 1).round().numpy().astype(np.int8)
 
 
 def look(det, cam):
@@ -84,18 +105,13 @@ def work(job):
     from pipeline import Pipeline, imread_rgb, to_camera
     files, mirrored = job
     torch.set_num_threads(1)
-    if not _models:
-        p = Pipeline.__new__(Pipeline)
-        p.det = EspdlModel(ROOT / "models/espdet_pico_224_224_hand.espdl")
-        net = EspdlModel(ROOT / "models/mobilenetv2_0_5_128_128_gesture.espdl")
-        k = [n[0] for n in net.nodes].index("GlobalAveragePool")
-        net.outputs, net.nodes = [net.nodes[k][1][0]], net.nodes[:k]          # stop before the average over the picture
-        _models.update(det=p, net=net)
+    net = gesture_net()
+    if "det" not in _models:
+        _models["det"] = Pipeline.__new__(Pipeline)
+        _models["det"].det = EspdlModel(ROOT / "models/espdet_pico_224_224_hand.espdl")
 
     def run(crops):
-        x = torch.from_numpy(np.stack([(c - MEAN) / STD for c in crops]).transpose(0, 3, 1, 2))
-        f = next(iter(_models["net"].run_int(_models["net"].quantize(x)).values()))
-        return torch.nn.functional.adaptive_avg_pool2d(f, 2).permute(0, 2, 3, 1).round().numpy().astype(np.int8)
+        return run_net(net, crops)
 
     out = []
     for i, path, y, room, block in files:
@@ -179,7 +195,43 @@ def extract(a, cache):
     return d
 
 
-def fit(x, y, kind, decay, steps=60):
+def scene_work(job):
+    """photos without a hand, as the board sees them: camera frame -> detector -> crop -> network"""
+    from espdl_sim import EspdlModel
+    from pipeline import Pipeline, imread_rgb, to_camera
+    net, out = gesture_net(), []
+    if "det" not in _models:
+        _models["det"] = Pipeline.__new__(Pipeline)
+        _models["det"].det = EspdlModel(ROOT / "models/espdet_pico_224_224_hand.espdl")
+    for path in job:
+        im = imread_rgb(path)
+        h, w = im.shape[:2]
+        cam = to_camera(im)
+        box, _ = _models["det"].detect(cam)
+        if box is None:
+            out.append((h, w, None))
+        else:
+            c = crop(cam, box, MARGIN)
+            out.append((h, w, run_net(net, [c, c[:, ::-1]])))
+    return out
+
+
+def scenes(a, cache):
+    if cache.exists():
+        return dict(np.load(cache))
+    fs = sorted(str(p) for s in ("train", "test") for p in (Path(a.tight or "") / s / "none").glob("*.jpg"))
+    if not a.tight or not fs:
+        return None
+    print(f"{len(fs)} photos without a hand through the detector ...", flush=True)
+    with ProcessPoolExecutor(a.workers) as ex:
+        rows = sum(ex.map(scene_work, [fs[i::20] for i in range(20)]), [])
+    d = dict(size=np.array([r[:2] for r in rows]), found=np.array([r[2] is not None for r in rows]),
+             f=np.stack([r[2] if r[2] is not None else np.zeros((2, 2, 2, 1280), np.int8) for r in rows]))
+    np.savez_compressed(cache, **d)
+    return d
+
+
+def fit(x, y, kind, decay, steps=60, weight=None):
     """softmax ("CNN") or one-vs-rest squared hinge ("SVM") layer. -> W, b for the unscaled features"""
     import torch
     torch.manual_seed(0)
@@ -188,7 +240,8 @@ def fit(x, y, kind, decay, steps=60):
     n = torch.bincount(t, minlength=len(LABELS)).float()
     w = len(t) / (len(LABELS) * n.clamp(min=1))
     w[NONE] *= 0.5
-    w = w[t] / w[t].mean()
+    w = w[t] * (1 if weight is None else torch.from_numpy(weight).float())
+    w = w / w.mean()
     W, b = torch.zeros(len(LABELS), z.shape[1], requires_grad=True), torch.zeros(len(LABELS), requires_grad=True)
     sign = torch.nn.functional.one_hot(t, len(LABELS)).float() * 2 - 1
     opt = torch.optim.LBFGS([W, b], max_iter=steps, history_size=10, line_search_fn="strong_wolfe")
@@ -206,22 +259,6 @@ def fit(x, y, kind, decay, steps=60):
     return W, b.detach().numpy() - W @ mu
 
 
-def scores(d, W, b, kind, mirror_kind, use_mirror):
-    """class scores per photo, optionally averaged with the mirrored crop -> photo numbers, scores"""
-    def of(k):
-        i = np.nonzero(d["kind"] == k)[0]
-        i = i[np.argsort(d["photo"][i])]
-        return i, d["f"][i].reshape(len(i), -1).astype(np.float32) @ W.T + b
-    i, s = of(kind)
-    if use_mirror:
-        j, m = of(mirror_kind)
-        at = {p: n for n, p in enumerate(d["photo"][j])}
-        for n, p in enumerate(d["photo"][i]):
-            if p in at:
-                s[n] = (s[n] + m[at[p]][FLIP]) / 2
-    return i, s
-
-
 def answer(s, margin):
     """the best gesture, if it beats "none" by the margin"""
     g = s.copy()
@@ -231,73 +268,100 @@ def answer(s, margin):
     return q
 
 
+def own_opinion(f):
+    """what Espressif's own last layer says: class numbers as in test_espressif.NAMES"""
+    from espdl_sim import EspdlModel
+    m = EspdlModel(ROOT / "models/mobilenetv2_0_5_128_128_gesture.espdl")
+    last, pool = m.nodes[-1], next(n for n in m.nodes if n[0] == "GlobalAveragePool")
+    w, b = last[4]["w"][:, :, 0, 0].numpy(), last[4]["b"].numpy()
+    scale = 2.0 ** m.exp[pool[1][0]]
+    return (f.astype(np.float32).mean((1, 2)) * scale @ w.T * 2.0 ** last[4]["we"] + b * 2.0 ** last[4]["be"]).argmax(1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tight")
     ap.add_argument("--frames")
     ap.add_argument("--frames-mirrored", action="store_true")
-    ap.add_argument("--cache", default=str(ROOT / "data/espressif_features2.npz"))
-    ap.add_argument("--limit", type=int, default=0, help="use only this many random photos (quick try)")
+    ap.add_argument("--data", default=str(ROOT / "data"), help="folder for the saved features")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--limit", type=int, default=0, help="use only this many random photos (quick try)")
     a = ap.parse_args()
-    cache = Path(a.cache)
-    if cache.exists():
-        print(f"reusing {cache}")
-        d = dict(np.load(cache))
-    else:
-        d = extract(a, cache)
+    data = Path(a.data)
+    cache = data / "espressif_features2.npz"
+    d = dict(np.load(cache)) if cache.exists() else extract(a, cache)
+    sc = scenes(a, data / "scenes.npz")
+    hag = dict(np.load(data / "hagrid_features.npz")) if (data / "hagrid_features.npz").exists() else None
     y, room, kind, how = d["y"], d["room"], d["kind"], d["how"]
-    train = np.isin(kind, (MAIN, COPY, MIRROR)) & (how != MISSED)
-    if (room == 1).any():
-        m = (room == 1) & (kind == MAIN)
-        h = (room == 1) & (kind == HIDDEN)
-        print("\nfull frames: hand found by " + ", ".join(
-            f"{n} {pct((how[m] <= k).sum(), m.sum())}" for k, n in enumerate(LOOKS)))
-        print("same frames with the hand painted over: something still taken for a hand by " + ", ".join(
-            f"{n} {pct((how[h] <= k).sum(), h.sum())}" for k, n in enumerate(LOOKS)))
+    flat = lambda f: f.reshape(len(f), -1).astype(np.float32)
+    if sc is not None:
+        print(f"photos without a hand: {len(sc['found'])}, sizes (height, width) "
+              f"{[(tuple(int(v) for v in u), int(n)) for u, n in zip(*np.unique(sc['size'], axis=0, return_counts=True))][:6]}"
+              f"\n  the detector sees a hand in {pct(sc['found'].sum(), len(sc['found']))}")
+
+    def views(k, mk, r):
+        """photo rows of one kind: labels, detector hit, features, features of the mirrored crop"""
+        i, j = (np.nonzero((kind == q) & (room == r))[0] for q in (k, mk))
+        i = i[np.argsort(d["photo"][i])]
+        at = {p: n for p, n in zip(d["photo"][j], j)}
+        j = np.array([at.get(p, n) for p, n in zip(d["photo"][i], i)])
+        return y[i], how[i] == NORMAL, d["f"][i], d["f"][j]
+
+    sets = {}
+    for r in (0, 1):
+        t, ok, f, m = views(MAIN, MIRROR, r)
+        if not len(t):
+            continue
+        g = t != NONE
+        no_hand = [("none crops, no detector", ok[~g], f[~g], m[~g])] if r == 0 else []
+        if r == 0 and sc is not None:
+            no_hand.append(("photos without a hand", sc["found"], sc["f"][:, 0], sc["f"][:, 1]))
+        if r == 1:
+            _, o2, f2, m2 = views(HIDDEN, HIDDEN_MIRROR, 1)
+            no_hand.append(("hand painted over", o2, f2, m2))
+        sets[r] = (t[g], ok[g], f[g], m[g], no_hand)
+
+    def score(W, b, f, m):
+        return (flat(f) @ W.T + b + (flat(m) @ W.T + b)[:, FLIP]) / 2
+
+    def decide(W, b, ok, f, m, margin, check):
+        q = np.where(ok, answer(score(W, b, f, m), margin), NONE)
+        if check and len(q):                     # Espressif's own layer must not say "no hand" (it often does for pointing)
+            q[(own_opinion(f) == 10) & ~np.isin(q, (1, 2))] = NONE
+        return q
+
     for layer in ("SVM", "CNN"):
-        fits = {}
-        for test in (0, 1):
-            tr = train & (room != test)
-            if not tr.any() or not ((room == test) & (kind == MAIN)).any():
+        margins = (0.0, 0.1, 0.2, 0.3, 0.4, 0.6, 0.8) if layer == "SVM" else (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+        for train_on in ("other people + the other set", "other people only", "the other set only"):
+            if hag is None and "people" in train_on:
                 continue
-            x = d["f"][tr].reshape(tr.sum(), -1).astype(np.float32)
-            t, last = y[tr], d["block"][tr] == 4
-            main_only = last & (kind[tr] == MAIN)
-            best = 1e-3
-            if main_only.any() and (~last).any():         # strength is picked inside the training room
-                got = []
-                for decay in (1e-4, 1e-3, 1e-2, 1e-1):
-                    W, b = fit(x[~last], t[~last], layer, decay)
-                    got.append((((x[main_only] @ W.T + b).argmax(1) == t[main_only]).mean(), decay))
-                best = max(got)[1]
-            fits[test] = fit(x, t, layer, best)
-        for mirror in (False, True):
-            for lk, name in enumerate(LOOKS):
-                print(f"\n=== {layer}, {'normal + mirrored crop' if mirror else 'one crop'}, {name} ===")
-                print(f"  {'gesture must beat none by':26s}{'right':>18s}{'wrong':>8s}{'none':>7s}   "
-                      + "".join(f"{c:>11s}" for c in LABELS if c != "none") + f"{'false gesture':>16s}")
-                for margin in (0.0, 0.1, 0.2, 0.4) if layer == "SVM" else (0.0, 0.5, 1.0, 2.0):
-                    total = np.zeros(4, int)
-                    for test, (W, b) in fits.items():
-                        i, s = scores(d, W, b, MAIN, MIRROR, mirror)
-                        k = room[i] == test
-                        t, q = y[i][k], np.where(how[i][k] <= lk, answer(s[k], margin), NONE)
-                        g = t != NONE
-                        right, wrong, n = (g & (q == t)).sum(), (g & (q != t) & (q != NONE)).sum(), g.sum()
-                        if test == 0:
-                            false = pct((~g & (q != NONE)).sum(), (~g).sum())
-                        else:                             # no hand in view: the frame with the hand painted over
-                            i, s = scores(d, W, b, HIDDEN, HIDDEN_MIRROR, mirror)
-                            z = np.where(how[i] <= lk, answer(s, margin), NONE)
-                            false = pct((z != NONE).sum(), len(z))
-                        total += (right, wrong, n, 0)
-                        print(f"  {ROOMS[test] + f' (unseen), {margin}':26s}{pct(right, n):>18s}{wrong / n:8.0%}"
-                              f"{1 - (right + wrong) / n:7.0%}   " + "".join(
-                                  f"{((t == c) & (q == t)).sum() / max((t == c).sum(), 1):11.0%}"
-                                  for c in range(len(LABELS)) if c != NONE) + f"{false:>16s}")
-                    if len(fits) == 2:
-                        print(f"  {f'  both together, {margin}':26s}{pct(total[0], total[2]):>18s}{total[1] / total[2]:8.0%}")
+            fits = {}
+            for r in sets:
+                x, t, w = [], [], []
+                if "people" in train_on:
+                    x.append(flat(hag["f"])), t.append(hag["y"]), w.append(np.full(len(hag["y"]), 1 / len(hag["y"])))
+                tr = np.isin(kind, (MAIN, COPY, MIRROR)) & (how == NORMAL) & (room != r)
+                if "set" in train_on and tr.any():
+                    x.append(flat(d["f"][tr])), t.append(y[tr]), w.append(np.full(tr.sum(), 1 / tr.sum()))
+                if x:
+                    fits[r] = fit(np.concatenate(x), np.concatenate(t), layer, 1e-2, weight=np.concatenate(w))
+                del x
+            for check in (False, True):
+                print(f"\n=== {layer}, trained on {train_on}{', with second check' if check else ''} ===")
+                print(f"  {'margin':>6s} {'overall right':>18s} {'wrong':>6s} | " + " | ".join(
+                    f"{ROOMS[r]}: right, " + " ".join(c for c in LABELS if c != "none") + "".join(f", FALSE {n[0]}" for n in sets[r][4])
+                    for r in fits))
+                for margin in margins:
+                    parts, right, wrong, n = [], 0, 0, 0
+                    for r, (W, b) in fits.items():
+                        t, ok, f, m, no_hand = sets[r]
+                        q = decide(W, b, ok, f, m, margin, check)
+                        right, n = right + (q == t).sum(), n + len(t)
+                        wrong += ((q != t) & (q != NONE)).sum()
+                        parts.append(f"{(q == t).mean():4.0%}, " + " ".join(
+                            f"{(q == t)[t == c].mean():.0%}" for c in range(len(LABELS)) if c != NONE and (t == c).any()) + "".join(
+                            f", {(decide(W, b, o, g, h, margin, check) != NONE).mean():.0%}" for _, o, g, h in no_hand))
+                    print(f"  {margin:6.1f} {pct(right, n):>18s} {wrong / n:6.0%} | " + " | ".join(parts))
 
 
 if __name__ == "__main__":
