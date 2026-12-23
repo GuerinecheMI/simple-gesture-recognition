@@ -92,7 +92,7 @@ Or on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears o
 - `firmware/sim_test` includes the unmodified `gesture_cam/pipeline.h` and reads frames from flash instead of a camera.
 - Compared exactly: the detector's six output tensors, box, crop and 128 features. Score and decisions: to rounding.
 - It also checks free memory over repeated frames, and that `gesture_cam` stops cleanly when there is no camera.
-- QEMU is built from source with `tools/qemu-accx.patch`. The 20261109 release loads negative 40-bit values without
+- QEMU is built from source with `tools/qemu-esp32s3.patch`. The 20261109 release loads negative 40-bit values without
   their sign (`EE.LD.ACCX.IP`), which makes the detector report a hand with score 1.00 in every frame.
 
 It says nothing about camera image quality, pins, speed or accuracy.
