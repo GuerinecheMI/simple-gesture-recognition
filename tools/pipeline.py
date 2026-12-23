@@ -50,7 +50,8 @@ def letterbox(im):
 def square_crop(im, box, scale=CROP_SCALE):
     """square around the box centre, black outside the frame, box-average resize to 96x96"""
     h, w = im.shape[:2]
-    side = max(int(max(box[2] - box[0], box[3] - box[1]) * scale), 16)
+    # float32 like the firmware: 170 * 1.4 is 238 there, but 237.99999999999997 in Python's own floats
+    side = max(int(np.float32(max(box[2] - box[0], box[3] - box[1])) * np.float32(scale)), 16)
     x0, y0 = (box[0] + box[2]) // 2 - side // 2, (box[1] + box[3]) // 2 - side // 2
     a = [i * side // CLS_SIZE for i in range(CLS_SIZE + 1)]
     pad = np.zeros((side, side, 3), np.float64)
