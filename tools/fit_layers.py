@@ -52,8 +52,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("img")
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--data", default=str(ROOT / "data"), help="folder with the two .npz files")
     a = ap.parse_args()
-    own, esp = (dict(np.load(ROOT / "data" / n)) for n in ("own_features.npz", "espressif_features2.npz"))
+    own, esp = (dict(np.load(Path(a.data) / n)) for n in ("own_features.npz", "espressif_features2.npz"))
     people = np.load(ROOT / "models/people_features.npz")
     f, pf = own["f"].astype(np.float32) / 64, people["f"].astype(np.float32) / 64
     x = esp["f"].reshape(len(esp["f"]), -1).astype(np.float32)

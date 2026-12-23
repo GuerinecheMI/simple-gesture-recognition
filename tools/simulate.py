@@ -4,8 +4,9 @@ simulate.py - run the real firmware code in Espressif's QEMU and compare it with
     python tools/simulate.py                     # build, run, compare; exit code 1 on any difference
     python tools/simulate.py --no-build          # reuse build/sim
     python tools/simulate.py --soak 20           # longer memory test
+    python tools/simulate.py --photos DIR        # feed photos as camera frames: DIR/<class>/*.jpg (or png)
 
-tools/setup_sim.sh installs what this needs (Linux x86_64) in build/simtools. QEMU must have tools/qemu-accx.patch:
+tools/setup_sim.sh installs what this needs (Linux x86_64) in build/simtools. QEMU must have tools/qemu-esp32s3.patch:
 Espressif's 20261109 release computes the detector's score layers wrongly.
 """
 import argparse
@@ -170,12 +171,46 @@ def soak(d, passes, check):
     check("same results on every pass", "soak", changed == "0", changed)
 
 
+def photos(folder):
+    """{class/file: 320x240 RGB}: the middle of each photo in the camera's 4:3 shape, brought down to its resolution"""
+    import cv2
+    out = {}
+    for f in sorted(p for p in folder.glob("*/*") if p.suffix.lower() in (".jpg", ".jpeg", ".png")):
+        im = cv2.cvtColor(cv2.imread(str(f)), cv2.COLOR_BGR2RGB)
+        h, w = im.shape[:2]
+        ch, cw = min(h, w * 3 // 4), min(w, h * 4 // 3)
+        y, x = (h - ch) // 2, (w - cw) // 2
+        out[f"{f.parent.name}/{f.stem[:10]}"] = cv2.resize(im[y:y + ch, x:x + cw], (320, 240), interpolation=cv2.INTER_AREA)
+    if not out:
+        sys.exit(f"no photos in {folder}/<class>/")
+    return out
+
+
+def tally(names, answers, labels):
+    """what the emulated board answered, by true class"""
+    print("\nanswers of the emulated board, photo by photo class (no hand found counts as none):")
+    for k, layer in enumerate(("CNN", "SVM")):
+        right = total = false = empty = 0
+        for c in labels:
+            mine = [answers.get(n, ("none", "none"))[k] for n in names if n.split("/")[0] == c]
+            if not mine:
+                continue
+            print(f"  {layer} {c:11s} {mine.count(c):3d}/{len(mine)} right   " + ", ".join(
+                f"{mine.count(x)} {x}" for x in labels if x != c and mine.count(x)))
+            if c == "none":
+                false, empty = len(mine) - mine.count(c), len(mine)
+            else:
+                right, total = right + mine.count(c), total + len(mine)
+        print(f"  {layer}: gestures right {right}/{total} = {right / max(total, 1):.1%}, false gestures {false}/{empty}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli", default=str(SIMTOOLS / "arduino-cli"))
     ap.add_argument("--qemu", default=str(SIMTOOLS / "qemu-system-xtensa"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--soak", type=int, default=4, metavar="PASSES", help="memory test: passes over the first 27 frames")
+    ap.add_argument("--photos", metavar="DIR", help="use these photos as camera frames")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per QEMU run")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -189,19 +224,19 @@ def main():
     labels, dec = weights()
     look = second_look()
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
-    fr = {n: rgb565(im) for n, im in frames().items()}
+    fr = {n: rgb565(im) for n, im in (photos(Path(a.photos)) if a.photos else frames()).items()}
     names = list(fr)
     batches = [names[i:i + PER_RUN] for i in range(0, len(names), PER_RUN)]
     # the forced boxes run in the batch that holds their frame, the memory test in the batch with most hands
-    forced = [[(b.index(n), box) for n, box in FORCED if n in b] for b in batches]
+    forced = [[(b.index(n), box) for n, box in FORCED if n in b and not a.photos] for b in batches]
 
     def image(k):
         head = struct.pack("<4s3Ii", b"SIMF", len(batches[k]), len(forced[k]), 0 if k else a.soak, p.cls.exp["input"])
         head += b"".join(struct.pack("<5i", f, *b) for f, b in forced[k])
         return head.ljust(4096, b"\0") + b"".join(fr[n] for n in batches[k])
 
-    check = Check()
-    with ThreadPoolExecutor() as ex:
+    check, answers = Check(), {}
+    with ThreadPoolExecutor(4) as ex:
         cam = ex.submit(qemu, a.qemu, "gesture_cam", "gesture_cam", "ERR|READY", 180)
         runs = [ex.submit(qemu, a.qemu, "sim_test", f"sim_test_{k}", "SIM DONE|SIM ERR", a.timeout, image(k))
                 for k in range(len(batches))]
@@ -211,8 +246,11 @@ def main():
         check("no crash, run completed", f"run {k}", "DONE" in d and not CRASH.search(r.result()), r.result()[-400:])
         check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
         compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, look, dec, labels, check)
+        answers.update({batches[k][i]: r[-2:] for i, r in by_id(d.get("DET_LOOK")).items()})
         if k == 0 and a.soak:
             soak(d, a.soak, check)
+    if a.photos:
+        tally(names, answers, labels)
     log = cam.result()
     print("\ngesture_cam without a camera:")
     print("\n".join("  " + x for x in log.splitlines() if re.search(r"SELFTEST|ERR|camera|READY", x)))

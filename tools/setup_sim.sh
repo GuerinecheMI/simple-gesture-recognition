@@ -29,12 +29,12 @@ rm -rf arduino/staging
 [ -d user/libraries/espdlx ] ||
   git clone -q --depth 1 -b "$ESPDLX" https://github.com/salernosimone/arduino-espdlx user/libraries/espdlx
 
-# QEMU from source, because the release needs qemu-accx.patch
+# QEMU from source, because the release needs qemu-esp32s3.patch
 if [ ! -x bin/qemu-system-xtensa ]; then
   rm -rf qemu-src
   git clone -q --depth 1 -b "$QEMU" https://github.com/espressif/qemu qemu-src
   cd qemu-src
-  git apply "$HERE/qemu-accx.patch"
+  git apply "$HERE/qemu-esp32s3.patch"
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/qemu/.insteadOf
   export GIT_CONFIG_VALUE_0=https://gitlab.com/qemu-project/
   ./configure --target-list=xtensa-softmmu --without-default-features --enable-tcg --enable-gcrypt \

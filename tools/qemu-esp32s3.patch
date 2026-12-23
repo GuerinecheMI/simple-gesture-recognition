@@ -1,0 +1,68 @@
+diff --git a/target/xtensa/translate_tie_esp32s3.c b/target/xtensa/translate_tie_esp32s3.c
+index fe1e76d..921f012 100644
+--- a/target/xtensa/translate_tie_esp32s3.c
++++ b/target/xtensa/translate_tie_esp32s3.c
+@@ -1465,7 +1465,7 @@ void HELPER(vadds_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int16_t result = (int16_t)tie->Q[qx].s8[i] + (int16_t)tie->Q[qy].s8[i];
+             if (result > 0x7f) result = 0x7f;
+-            if (result < -0x7f) result = -0x7f;
++            if (result < -0x80) result = -0x80;
+             tie->Q[qz].s8[i] = result;
+         }
+     } else if (ldqa_s16 == (ldqa_type)op_type)
+@@ -1474,7 +1474,7 @@ void HELPER(vadds_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int32_t result = (int32_t)tie->Q[qx].s16[i] + (int32_t)tie->Q[qy].s16[i];
+             if (result > 0x7fff) result = 0x7fff;
+-            if (result < -0x7fff) result = -0x7fff;
++            if (result < -0x8000) result = -0x8000;
+             tie->Q[qz].s16[i] = result;
+         }
+     } else if (ldqa_s32 == (ldqa_type)op_type)
+@@ -1483,7 +1483,7 @@ void HELPER(vadds_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int64_t result = (int64_t)tie->Q[qx].s32[i] + (int64_t)tie->Q[qy].s32[i];
+             if (result > 0x7fffffff) result = 0x7fffffff;
+-            if (result < -0x7fffffff) result = -0x7fffffff;
++            if (result < -0x80000000LL) result = -0x80000000LL;
+             tie->Q[qz].s32[i] = result;
+         }
+     } else if (ldqa_u8 == (ldqa_type)op_type)
+@@ -1522,7 +1522,7 @@ void HELPER(vsubs_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int16_t result = (int16_t)tie->Q[qx].s8[i] - (int16_t)tie->Q[qy].s8[i];
+             if (result > 0x7f) result = 0x7f;
+-            if (result < -0x7f) result = -0x7f;
++            if (result < -0x80) result = -0x80;
+             tie->Q[qz].s8[i] = result;
+         }
+     } else if (ldqa_s16 == (ldqa_type)op_type)
+@@ -1531,7 +1531,7 @@ void HELPER(vsubs_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int32_t result = (int32_t)tie->Q[qx].s16[i] - (int32_t)tie->Q[qy].s16[i];
+             if (result > 0x7fff) result = 0x7fff;
+-            if (result < -0x7fff) result = -0x7fff;
++            if (result < -0x8000) result = -0x8000;
+             tie->Q[qz].s16[i] = result;
+         }
+     } else if (ldqa_s32 == (ldqa_type)op_type)
+@@ -1540,7 +1540,7 @@ void HELPER(vsubs_s3)(CPUXtensaState *env, uint32_t qz, uint32_t qx, uint32_t qy
+         {
+             int64_t result = (int64_t)tie->Q[qx].s32[i] - (int64_t)tie->Q[qy].s32[i];
+             if (result > 0x7fffffff) result = 0x7fffffff;
+-            if (result < -0x7fffffff) result = -0x7fffffff;
++            if (result < -0x80000000LL) result = -0x80000000LL;
+             tie->Q[qz].s32[i] = result;
+         }
+     } else if (ldqa_u8 == (ldqa_type)op_type)
+@@ -3879,7 +3879,8 @@ static void translate_wr_mask_gpio_out_s3(DisasContext *dc, const OpcodeArg arg[
+ void HELPER(ld_accx_s3)(CPUXtensaState *env, uint64_t data)
+ {
+     CPUXtensaEsp32s3State* tie = (CPUXtensaEsp32s3State*)(env->ext);
+-    tie->ACCX = data & 0x000000ffffffffff;
++    // ACCX is a signed 40-bit register held in an int64_t
++    tie->ACCX = sextract64(data, 0, 40);
+     return;
+ }
+ 
