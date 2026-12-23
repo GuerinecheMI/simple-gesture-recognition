@@ -268,7 +268,7 @@ def train_on_people(a):
     """thousands of other people, one in ten kept aside to set the caution and to test"""
     d = np.load(a.people)
     x, y = torch.from_numpy(d["x"]).permute(0, 3, 1, 2), torch.from_numpy(d["y"]).long()
-    odd = torch.arange(len(y)) % 2 == 1                # there is only left pointing: mirror half of everything
+    odd = torch.arange(len(y)) % 2 == 1                # pointing goes one way only: mirror half of everything
     x[odd], y = x[odd].flip(3), torch.where(odd, FLIP[y], y)
     te = torch.from_numpy(d["user"] % 10 == 0)
     print(f"train on {int((~te).sum())} crops, test on {int(te.sum())} of other people", flush=True)
@@ -289,6 +289,14 @@ def train_on_people(a):
         b[NONE] += balance_none(f @ w.T + b, yt)
         print(report(f"{name}, people it never saw", f @ w.T + b, yt))
     export(net, x, pick, wc, bc, ws, bs, Path(a.out) if a.out else None)
+    if a.save:        # what the exported INT8 network sees in these people, for tools/adapt_layers.py
+        from espdl_sim import EspdlModel
+        m = EspdlModel(str((Path(a.out) if a.out else ROOT / "models") / "gesture_cnn.espdl"))
+        with torch.no_grad():
+            z = [augment(b, t) for b, t in zip(x.split(256), y.split(256))]      # augment() mirrors half, with labels
+            fs = [m.run_int(m.quantize(b))["features"] for b, _ in z]
+        np.savez_compressed(a.save, f=torch.cat(fs).numpy().astype(np.int8), user=d["user"],
+                            y=torch.cat([t for _, t in z]).numpy())
 
 
 def export(net, x, idx, wc, bc, ws, bs, folder):
