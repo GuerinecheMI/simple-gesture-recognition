@@ -63,7 +63,7 @@ def frames():
     for s in (10, 20, 40, 60, 90):
         f[f"noisy{s}"] = np.clip(base + rng.normal(0, s, base.shape), 0, 255).astype(np.uint8)
     f["dark"] = (base * 0.12).astype(np.uint8)
-    f["threshold"] = paste([("one", 30, 80, 40)])     # best score 0.148: below 0.15, but the int8 threshold rounds down to it
+    f["threshold"] = paste([("five", 38, 80, 40)])    # best score 0.148: below 0.15, but the int8 threshold rounds down to it
     return f
 
 
@@ -72,3 +72,10 @@ FORCED = [(n, b) for n in ("hand_five", "noise") for b in (
     (0, 0, 319, 239), (0, 80, 60, 160), (260, 80, 319, 160), (100, 0, 180, 50), (100, 190, 180, 239),
     (0, 0, 0, 0), (319, 0, 319, 0), (0, 239, 0, 239), (319, 239, 319, 239), (160, 120, 161, 121),
     (100, 100, 112, 112), (50, 60, 126, 136), (50, 60, 127, 137), (0, 0, 319, 10), (10, 0, 12, 239), (120, 100, 100, 90))]
+# flat and low-contrast crops, on both sides of the contrast floor in cropToInput(): inside the frame, the whole
+# frame with its black surround, a small flat patch, and a corner that is mostly outside
+FORCED += [(n, b) for n in ("black", "white", "grey", "checker", "gradient", "dark", "contrast50", "contrast30", "contrast24",
+                            "contrast20", "contrast17", "contrast14", "contrast11", "contrast8", "contrast6", "contrast4")
+           for b in ((60, 30, 220, 190), (0, 0, 319, 239), (100, 100, 140, 140), (300, 200, 319, 239))]
+# longest sides where side * CROP_SCALE (1.40) lands on a whole number and float32 and double round differently
+FORCED += [("hand_five", (70, 30, 70 + n, 30 + n)) for n in (45, 85, 90, 165, 170, 175, 180)]

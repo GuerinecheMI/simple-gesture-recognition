@@ -97,7 +97,7 @@ def by_id(rows):
 
 def compare(d, names, raws, forced, p, dec, labels, check):
     from evaluate import decide
-    from pipeline import from_rgb565, level, square_crop
+    from pipeline import DET_THR, from_rgb565, level, square_crop
     none = labels.index("none")
 
     def cnn(kind, i, what, cam, box):
@@ -123,6 +123,9 @@ def compare(d, names, raws, forced, p, dec, labels, check):
         cam = from_rgb565(raw)
         check("frame bytes (CRC)", name, by_id(d.get("FRAME")).get(i) == [f"{zlib.crc32(raw):08x}"], "corrupted in flash")
         box, score = p.detect(cam)
+        if name == "threshold":
+            check("threshold frame sits on the rounding edge", name, box is not None and score < DET_THR,
+                  f"python score {score:.6f}: retune it in sim_frames.py")
         want = [f"{zlib.crc32(p.raw[o][0].permute(1, 2, 0).numpy().astype(np.int8).tobytes()):08x}" for o in OUTPUTS]
         got = by_id(d.get("DETOUT")).get(i, [])
         check("detector network (6 output tensors, CRC)", name, got == want,
