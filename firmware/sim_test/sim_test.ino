@@ -14,8 +14,9 @@
 #include "pipeline.h"
 #include "model_gesture_cnn.h"
 #include "model_hand_detect.h"
+#include "model_second_look.h"
 
-#define FRAMES_ADDR 0x400000   // behind the partitions of the 4 MB "Huge APP" table
+#define FRAMES_ADDR 0x400000   // inside the 6 MB app partition, but behind the app itself (simulate.py checks)
 #define W 320
 #define H 240
 #define FRAME_BYTES (W * H * 2)
@@ -26,6 +27,7 @@ struct Forced { int32_t frame, box[4]; };   // crop + CNN on a given box, withou
 static Header hdr;
 static HandDetector *detector;
 static GestureCNN cnn;
+static SecondLook *look;
 static uint8_t *frame;
 static int8_t *crop;
 
@@ -42,6 +44,11 @@ static void printCnn(const char *kind, int id, const int *box) {
   for (float v : f) Serial.printf(" %.6f", v);
   int byCnn = decide(DECISION_CNN, f, &pCnn), bySvm = decide(DECISION_SVM, f, &sSvm);
   Serial.printf("\nSIM %s_DECIDE %d %s %.6f %s %.6f\n", kind, id, LABELS[byCnn], pCnn, LABELS[bySvm], sSvm);
+  int picked = look->run(frame, W, H, box);
+  Serial.printf("SIM %s_LOOK %d %08x %08x %s", kind, id, (unsigned)crc(look->input(), LOOK_SIZE * LOOK_SIZE * 3),
+                (unsigned)crc(look->features(), 4 * LOOK_DEPTH), LABELS[picked]);
+  for (int c = 0; c < LOOK_NUM_CLASSES; c++) Serial.printf(" %.6f", look->scores()[c]);
+  Serial.printf(" %s %s\n", LABELS[SecondLook::wants(byCnn) ? picked : byCnn], LABELS[SecondLook::wants(bySvm) ? picked : bySvm]);
 }
 
 static void printHeap(int n) {
@@ -58,6 +65,10 @@ static uint32_t runOnce() {
   memcpy(r.box, hands.front().box.data(), sizeof r.box);
   cnn.run(frame, W, H, r.box, r.f);
   for (int k = 0; k < 2; k++) r.cls[k] = decide((DecisionLayer)k, r.f, &r.conf[k]);
+  if (SecondLook::wants(r.cls[0]) || SecondLook::wants(r.cls[1])) {
+    int picked = look->run(frame, W, H, r.box);
+    for (int &c : r.cls) if (SecondLook::wants(c)) c = picked;
+  }
   return crc(&r, sizeof r);
 }
 
@@ -70,6 +81,8 @@ void setup() {
   if (!cnn.load(gesture_cnn_espdl)) { Serial.println("SIM ERR gesture model does not match decision_weights.h"); return; }
   Serial.printf("SIM SELFTEST %s\n", cnn.selfTest() ? "PASS" : "FAIL");
   detector = new HandDetector(hand_detect_espdl);
+  look = new SecondLook;
+  if (!look->load(second_look_espdl)) { Serial.println("SIM ERR second look"); return; }
   frame = (uint8_t *)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
   crop = (int8_t *)heap_caps_malloc(CLS_SIZE * CLS_SIZE * 3, MALLOC_CAP_SPIRAM);
   if (!frame || !crop) { Serial.println("SIM ERR out of PSRAM"); return; }

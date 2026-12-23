@@ -228,7 +228,8 @@ def report(name, scores, y):
     return cm
 
 
-def header(path, wc, bc, ws, bs):
+def header(path, wc, bc, ws, bs, look=None):
+    """look: classes, W, b of the second look (tools/fit_layers.py); None keeps the one in the file"""
     def arr(n, v):
         q = [f"{z:.7e}f" for z in np.ravel(v)]
         rows = ",\n".join(", ".join(q[i:i + 8]) for i in range(0, len(q), 8))
@@ -239,6 +240,16 @@ def header(path, wc, bc, ws, bs):
     s += "static const char *const LABELS[NUM_CLASSES] = {" + ", ".join(f'"{c}"' for c in LABELS) + "};\n"
     for n, w, b in (("CNN", wc, bc), ("SVM", ws, bs)):
         s += arr(f"{n}_W[NUM_CLASSES * NUM_FEATURES]", w) + arr(f"{n}_B[NUM_CLASSES]", b)
+    if look:
+        classes, w, b = look
+        s += (f"// Second look: score[c] = dot(W[c], int8 features of Espressif's gesture network) + B[c]\n"
+              f"#define LOOK_NUM_CLASSES {len(classes)}\n#define LOOK_EXPONENT -6\n"
+              f'#define LOOK_OUTPUT "/features/features.18/features.18.2/Relu_output_0"\n'
+              f"static const int LOOK_CLASSES[LOOK_NUM_CLASSES] = {{{', '.join(map(str, classes))}}};\n")
+        s += arr(f"LOOK_W[LOOK_NUM_CLASSES * {w.shape[1]}]", w) + arr("LOOK_B[LOOK_NUM_CLASSES]", b)
+    elif Path(path).exists() and "// Second look" in Path(path).read_text():
+        old = Path(path).read_text()
+        s += old[old.index("// Second look"):]
     Path(path).write_text(s, newline="\n")
 
 

@@ -73,6 +73,38 @@ def level(crop):
     return np.clip((v - mean) / sd * 0.5, -1, 1)
 
 
+class SecondLook:
+    """like, indexleft or indexright? SecondLook in pipeline.h; W, b from decision_weights.h"""
+    MEAN, STD = np.array([123.675, 116.28, 103.53]), np.array([58.395, 57.12, 57.375])
+    SIZE, MARGIN = 128, 1.1
+
+    def __init__(self, path, classes, W, b):
+        self.net, self.classes, self.W, self.b = EspdlModel(path), list(classes), W, b
+        k = [n[0] for n in self.net.nodes].index("GlobalAveragePool")
+        self.net.outputs, self.net.nodes = [self.net.nodes[k][1][0]], self.net.nodes[:k]
+
+    def crop(self, im, box):
+        """the box itself, stretched to 128x128, nearest pixel, black outside the frame"""
+        w, h = (box[2] - box[0]) * self.MARGIN, (box[3] - box[1]) * self.MARGIN
+        x0, y0 = round((box[0] + box[2]) / 2 - w / 2), round((box[1] + box[3]) / 2 - h / 2)
+        xs, ys = (o + (np.arange(self.SIZE) * (max(round(v), 1) / self.SIZE)).astype(int) for o, v in ((x0, w), (y0, h)))
+        inside = ((ys >= 0) & (ys < im.shape[0]))[:, None] & ((xs >= 0) & (xs < im.shape[1]))[None]
+        out = im[ys.clip(0, im.shape[0] - 1)][:, xs.clip(0, im.shape[1] - 1)].copy()
+        out[~inside] = 0
+        return out
+
+    def features(self, im, box):
+        """-> int8 model input, int8 features: 4 quarters of the crop x 1280"""
+        x = self.net.quantize(torch.from_numpy((self.crop(im, box) - self.MEAN) / self.STD).permute(2, 0, 1)[None])
+        f = next(iter(self.net.run_int(x).values()))
+        f = torch.nn.functional.adaptive_avg_pool2d(f, 2).round()
+        return x[0].permute(1, 2, 0).numpy().astype(np.int8), f[0].permute(1, 2, 0).numpy().astype(np.int8).ravel()
+
+    def pick(self, f):
+        s = self.W @ f.astype(np.float64) + self.b
+        return self.classes[int(s.argmax())], s
+
+
 class Pipeline:
     def __init__(self, det_path, cls_path, labels):
         self.det, self.cls, self.labels = EspdlModel(det_path), EspdlModel(cls_path), labels
