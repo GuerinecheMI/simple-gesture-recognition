@@ -1,4 +1,4 @@
-// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM)
+// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM) -> like / left / right: second look
 // tools/pipeline.py is the PC copy of this file: keep the constants in step.
 #pragma once
 #include <espdlx.h>
@@ -157,4 +157,95 @@ public:
 private:
   dl::Model *m_model = nullptr;
   dl::TensorBase *m_in = nullptr, *m_out = nullptr;
+};
+
+// Our CNN is good at telling whether there is a gesture, but takes many pointing fingers for a thumb. When it says
+// like, indexleft or indexright, Espressif's gesture network (esp-dl models/hand_gesture_recognition, MIT) looks at
+// the hand as well, and a layer trained on our photos picks one of the three. It never adds or removes a gesture.
+#define LOOK_SIZE   128
+#define LOOK_MARGIN 1.1     // crop size relative to the hand box
+#define LOOK_CELLS  4       // the network's last picture-shaped output: 4x4 cells ...
+#define LOOK_DEPTH  1280    // ... of 1280 numbers, averaged over each quarter of the crop
+
+class SecondLook {
+public:
+  bool load(const uint8_t *espdl) {
+    m_model = new dl::Model((const char *)espdl);
+    dl::TensorBase *in = m_model->get_input();
+    if (!in || in->dtype != dl::DATA_TYPE_INT8 || in->size != LOOK_SIZE * LOOK_SIZE * 3) return false;
+    m_in = new dl::TensorBase({1, LOOK_SIZE, LOOK_SIZE, 3}, nullptr, in->exponent, dl::DATA_TYPE_INT8, true, MALLOC_CAP_SPIRAM);
+    m_out = new dl::TensorBase({1, LOOK_CELLS, LOOK_CELLS, LOOK_DEPTH}, nullptr, LOOK_EXPONENT, dl::DATA_TYPE_INT8, true, MALLOC_CAP_SPIRAM);
+    if (!m_in->data || !m_out->data) return false;
+    m_inputs[m_model->get_inputs().begin()->first] = m_in;
+    static const double mean[3] = {123.675, 116.28, 103.53}, std[3] = {58.395, 57.12, 57.375};
+    for (int c = 0; c < 3; c++)
+      for (int v = 0; v < 256; v++) {
+        const double q = floor(ldexp((v - mean[c]) / std[c], -in->exponent) + 0.5);
+        m_level[c][v] = (int8_t)(q < -128 ? -128 : q > 127 ? 127 : q);
+      }
+    return true;
+  }
+  static bool wants(int cls) {
+    for (int c : LOOK_CLASSES) if (c == cls) return true;
+    return false;
+  }
+  // Returns one of LOOK_CLASSES. frame and box as for GestureCNN::run().
+  int run(const uint8_t *frame, int W, int H, const int *box) {
+    crop(frame, W, H, box);
+    m_model->run(m_inputs, dl::RUNTIME_MODE_SINGLE_CORE, {{LOOK_OUTPUT, m_out}});
+    average();
+    int best = 0;
+    for (int c = 0; c < LOOK_NUM_CLASSES; c++) {
+      m_score[c] = LOOK_B[c];
+      for (int i = 0; i < 4 * LOOK_DEPTH; i++) m_score[c] += LOOK_W[c * 4 * LOOK_DEPTH + i] * m_quarter[i];
+      if (m_score[c] > m_score[best]) best = c;
+    }
+    return LOOK_CLASSES[best];
+  }
+  const int8_t *input() const { return (const int8_t *)m_in->data; }
+  const int8_t *features() const { return m_quarter; }
+  const float *scores() const { return m_score; }
+
+private:
+  // The box itself, not a square: stretched to 128x128, nearest pixel, black outside the frame
+  void crop(const uint8_t *frame, int W, int H, const int *box) {
+    const double w = (box[2] - box[0]) * LOOK_MARGIN, h = (box[3] - box[1]) * LOOK_MARGIN;
+    const int x0 = (int)rint((box[0] + box[2]) / 2.0 - w / 2), y0 = (int)rint((box[1] + box[3]) / 2.0 - h / 2);
+    const int cw = std::max((int)rint(w), 1), ch = std::max((int)rint(h), 1);
+    int8_t *d = (int8_t *)m_in->data;
+    for (int oy = 0; oy < LOOK_SIZE; oy++) {
+      const int y = y0 + (int)(oy * (ch / (double)LOOK_SIZE));
+      for (int ox = 0; ox < LOOK_SIZE; ox++) {
+        const int x = x0 + (int)(ox * (cw / (double)LOOK_SIZE));
+        uint8_t r = 0, g = 0, b = 0;
+        if (x >= 0 && x < W && y >= 0 && y < H) {
+          const uint8_t *p = frame + ((size_t)y * W + x) * 2;
+          const uint16_t v = ((uint16_t)p[0] << 8) | p[1];
+          r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
+          r = (r << 3) | (r >> 2), g = (g << 2) | (g >> 4), b = (b << 3) | (b >> 2);
+        }
+        *d++ = m_level[0][r];
+        *d++ = m_level[1][g];
+        *d++ = m_level[2][b];
+      }
+    }
+  }
+  void average() {
+    const int8_t *f = (const int8_t *)m_out->data;
+    const int half = LOOK_CELLS / 2;
+    for (int q = 0; q < 4; q++)
+      for (int c = 0; c < LOOK_DEPTH; c++) {
+        int sum = 0;
+        for (int y = 0; y < half; y++)
+          for (int x = 0; x < half; x++) sum += f[(((q / 2) * half + y) * LOOK_CELLS + (q % 2) * half + x) * LOOK_DEPTH + c];
+        m_quarter[q * LOOK_DEPTH + c] = (int8_t)rint(sum / (double)(half * half));   // half to even, as in Python
+      }
+  }
+
+  dl::Model *m_model = nullptr;
+  dl::TensorBase *m_in = nullptr, *m_out = nullptr;
+  std::map<std::string, dl::TensorBase *> m_inputs;
+  int8_t m_level[3][256];
+  int8_t m_quarter[4 * LOOK_DEPTH];
+  float m_score[LOOK_NUM_CLASSES];
 };

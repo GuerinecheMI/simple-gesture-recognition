@@ -23,7 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools")]
 FW, OUT, SIMTOOLS = ROOT / "firmware", ROOT / "build/sim", ROOT / "build/simtools/bin"
-FQBN = "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app,FlashSize=8M,CDCOnBoot=default"
+FQBN = "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=custom,FlashSize=8M,CDCOnBoot=default"
 FLASH_SIZE, FRAMES_ADDR, FRAME_BYTES = 8 << 20, 0x400000, 320 * 240 * 2
 PER_RUN = (FLASH_SIZE - FRAMES_ADDR - 4096) // FRAME_BYTES
 OUTPUTS = ("score0", "box0", "score1", "box1", "score2", "box2")
@@ -38,6 +38,8 @@ def build(cli, sketch):
 
 def qemu(exe, sketch, name, until, timeout, extra=b""):
     """boot a sketch with extra bytes at FRAMES_ADDR; returns the serial output"""
+    app = (OUT / sketch / f"{sketch}.ino.bin").stat().st_size
+    assert 0x10000 + app <= FRAMES_ADDR, "the app reaches into the test frames: raise FRAMES_ADDR here and in sim_test.ino"
     flash = bytearray((OUT / sketch / f"{sketch}.ino.merged.bin").read_bytes()[:FRAMES_ADDR])
     flash += b"\xff" * (FRAMES_ADDR - len(flash)) + extra
     flash += b"\xff" * (FLASH_SIZE - len(flash))
@@ -95,7 +97,7 @@ def by_id(rows):
     return {int(r[0]): r[1:] for r in rows or []}
 
 
-def compare(d, names, raws, forced, p, dec, labels, check):
+def compare(d, names, raws, forced, p, look, dec, labels, check):
     from evaluate import decide
     from pipeline import DET_THR, from_rgb565, level, square_crop
     none = labels.index("none")
@@ -112,12 +114,25 @@ def compare(d, names, raws, forced, p, dec, labels, check):
         check("CNN features (128 values)", what, same,
               f"{(g != f).sum()} differ, largest {np.abs(g - f).max():.6f}" if g.shape == f.shape else "missing")
         r = by_id(d.get(f"{kind}_DECIDE")).get(i, ["missing", "nan", "missing", "nan"])
+        final = []
         for k, layer in enumerate(("CNN", "SVM")):
             c, conf = decide(layer, *dec[layer], f, none)
             check(f"{layer} decision (label, value within 1e-5)", what,
                   r[2 * k] == labels[c] and abs(float(r[2 * k + 1]) - conf) < 1e-5,
                   f"firmware {r[2 * k]} {r[2 * k + 1]}, python {labels[c]} {conf:.6f}")
-        return r
+            final.append(c)
+        x, f = look.features(cam, box)
+        picked, s = look.pick(f)
+        v = by_id(d.get(f"{kind}_LOOK")).get(i, ["missing"] * 8)
+        for stage, g, want in (("second look: crop (128x128x3 int8, CRC)", v[0], f"{zlib.crc32(x.tobytes()):08x}"),
+                               ("second look: network output (5120 values, CRC)", v[1], f"{zlib.crc32(f.tobytes()):08x}")):
+            check(stage, what, g == want, f"firmware {g}, python {want}")
+        # 5120 float additions on the board against double here
+        check("second look: choice and scores within 1e-3", what, v[2] == labels[picked] and
+              np.abs(np.array(v[3:-2], float) - s).max() < 1e-3, f"firmware {v[2:-2]}, python {labels[picked]} {s.round(4)}")
+        want = [labels[picked if c in look.classes else c] for c in final]
+        check("final answer (CNN and SVM)", what, v[-2:] == want, f"firmware {v[-2:]}, python {want}")
+        return [v[-2], r[1], v[-1], r[3]]
 
     for i, (name, raw) in enumerate(zip(names, raws)):
         cam = from_rgb565(raw)
@@ -168,10 +183,11 @@ def main():
         for s in ("sim_test", "gesture_cam"):
             build(a.cli, s)
 
-    from evaluate import weights
+    from evaluate import second_look, weights
     from pipeline import Pipeline
     from sim_frames import FORCED, frames, rgb565
     labels, dec = weights()
+    look = second_look()
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
     fr = {n: rgb565(im) for n, im in frames().items()}
     names = list(fr)
@@ -194,7 +210,7 @@ def main():
         print(f"\nrun {k}: {len(batches[k])} frames, {len(forced[k])} given boxes (log: {OUT / f'sim_test_{k}.log'})")
         check("no crash, run completed", f"run {k}", "DONE" in d and not CRASH.search(r.result()), r.result()[-400:])
         check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
-        compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, dec, labels, check)
+        compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, look, dec, labels, check)
         if k == 0 and a.soak:
             soak(d, a.soak, check)
     log = cam.result()

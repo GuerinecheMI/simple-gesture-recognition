@@ -3,7 +3,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FW = ROOT / "firmware/gesture_cam"
-for src, name in (("gesture_cnn.espdl", "gesture_cnn"), ("espdet_pico_224_224_hand.espdl", "hand_detect")):
+for src, name in (("gesture_cnn.espdl", "gesture_cnn"), ("espdet_pico_224_224_hand.espdl", "hand_detect"),
+                  ("mobilenetv2_0_5_128_128_gesture.espdl", "second_look")):
     b = (ROOT / "models" / src).read_bytes()
     assert b[:4] == b"EDL2", src
     rows = "\n".join(",".join(map(str, b[i:i + 32])) + "," for i in range(0, len(b), 32))

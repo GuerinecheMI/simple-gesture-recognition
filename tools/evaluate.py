@@ -26,6 +26,17 @@ def weights():
     return labels, {k: (a[k + "_W"].reshape(len(labels), -1), a[k + "_B"]) for k in ("CNN", "SVM")}
 
 
+def second_look():
+    """the second look with the weights compiled into the firmware"""
+    from pipeline import SecondLook
+    s = (ROOT / "firmware/gesture_cam/decision_weights.h").read_text()
+    a = {n: np.array([float(v.strip().rstrip("f")) for v in b.split(",")])
+         for n, b in re.findall(r"float (LOOK_\w+)\[[^\]]*\] = \{([^}]*)\}", s)}
+    classes = [int(v) for v in re.search(r"LOOK_CLASSES\[[^\]]*\] = \{([^}]*)\}", s)[1].split(",")]
+    return SecondLook(ROOT / "models/mobilenetv2_0_5_128_128_gesture.espdl", classes,
+                      a["LOOK_W"].reshape(len(classes), -1), a["LOOK_B"])
+
+
 def decide(layer, w, b, f, none):
     """-> class, score (SVM) or probability (CNN)"""
     s = w @ f + b
@@ -42,6 +53,7 @@ def work(job):
     torch.set_num_threads(1)
     files, mirrored = job
     labels, dec = weights()
+    look = second_look()
     none = labels.index("none")
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
     out = []
@@ -53,7 +65,11 @@ def work(job):
             out.append((y, none, none, 0))
             continue
         f = p.features(square_crop(cam, box))
-        out.append((y, *(decide(k, *dec[k], f, none)[0] for k in ("CNN", "SVM")), 1))
+        q = [decide(k, *dec[k], f, none)[0] for k in ("CNN", "SVM")]
+        if set(q) & set(look.classes):
+            picked = look.pick(look.features(cam, box)[1])[0]
+            q = [picked if c in look.classes else c for c in q]
+        out.append((y, *q, 1))
     return out
 
 

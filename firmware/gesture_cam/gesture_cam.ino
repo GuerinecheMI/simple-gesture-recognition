@@ -1,14 +1,16 @@
 /*
   gesture_cam - hand gesture recognition on an ESP32-S3 with an OV2640 camera
 
-  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> debounced gesture
+  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> second look (like / left / right)
+                 -> debounced gesture
 
   Serial, 115200 baud:
     FRAME  one line per frame, both decision layers side by side
     GESTURE <name>   once, when a gesture has been stable for STABLE_FRAMES
   Send 'c' or 's' to switch the deciding layer to CNN or SVM.
 
-  Board: ESP32S3 Dev Module, PSRAM "OPI PSRAM", Partition "Huge APP". Library: espdlx.
+  Board: ESP32S3 Dev Module, PSRAM "OPI PSRAM", Partition "Custom" (partitions.csv
+  in this folder), Flash 8 MB. Library: espdlx.
 */
 #include <Arduino.h>
 #include "esp_camera.h"
@@ -16,6 +18,7 @@
 #include "pipeline.h"
 #include "model_gesture_cnn.h"
 #include "model_hand_detect.h"
+#include "model_second_look.h"
 
 DecisionLayer decisionLayer = DECISION_CNN;   // starting layer
 
@@ -53,6 +56,7 @@ public:
 
 HandDetector *detector = nullptr;
 GestureCNN cnn;
+SecondLook *look = nullptr;
 bool ready = false;
 
 static bool initCamera() {
@@ -92,6 +96,8 @@ void setup() {
   if (!cnn.load(gesture_cnn_espdl)) { out.println("ERR gesture model does not match decision_weights.h"); return; }
   out.println(cnn.selfTest() ? "SELFTEST PASS" : "SELFTEST FAIL");
   detector = new HandDetector(hand_detect_espdl);
+  look = new SecondLook;
+  if (!look->load(second_look_espdl)) { out.println("ERR second look: wrong model or not enough PSRAM"); return; }
   if (!initCamera()) return;
   ready = true;
   out.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
@@ -120,11 +126,18 @@ void loop() {
     cnn.run(fb->buf, fb->width, fb->height, hands.front().box.data(), f);
     uint32_t tCnn = millis() - t0;
     int byCnn = decide(DECISION_CNN, f, &pCnn), bySvm = decide(DECISION_SVM, f, &sSvm);
+    t0 = millis();
+    if (SecondLook::wants(byCnn) || SecondLook::wants(bySvm)) {
+      int picked = look->run(fb->buf, fb->width, fb->height, hands.front().box.data());
+      if (SecondLook::wants(byCnn)) byCnn = picked;
+      if (SecondLook::wants(bySvm)) bySvm = picked;
+    }
+    uint32_t tLook = millis() - t0;
     cls = decisionLayer == DECISION_SVM ? bySvm : byCnn;
 #if PRINT_FRAMES
     const auto &b = hands.front().box;
-    out.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u ms\n", hands.front().score,
-                  b[0], b[1], b[2], b[3], LABELS[byCnn], pCnn, LABELS[bySvm], sSvm, (unsigned)tDet, (unsigned)tCnn);
+    out.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u+%u ms\n", hands.front().score,
+                  b[0], b[1], b[2], b[3], LABELS[byCnn], pCnn, LABELS[bySvm], sSvm, (unsigned)tDet, (unsigned)tCnn, (unsigned)tLook);
 #endif
   }
   esp_camera_fb_return(fb);
