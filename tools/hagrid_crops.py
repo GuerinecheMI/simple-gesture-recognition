@@ -56,9 +56,9 @@ def work(job):
                 out.append((canvas(im, box), LABELS.index(DIRECT[lab]), user))
                 if DIRECT[lab] == "stop" and rng.random() < 0.3:
                     out.append((canvas(im, box, rng.uniform(60, 115)), NONE, user))
-            elif lab == "one":
+            elif lab == "one":      # turned counter-clockwise it points to the left of the picture: the person's right
                 for _ in range(2):
-                    out.append((canvas(im, box, rng.uniform(60, 115)), LABELS.index("indexleft"), user))
+                    out.append((canvas(im, box, rng.uniform(60, 115)), LABELS.index("indexright"), user))
                 if rng.random() < 0.3:
                     out.append((canvas(im, box), NONE, user))
             elif lab == "no_gesture" or folder in OTHER:

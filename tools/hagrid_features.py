@@ -61,7 +61,7 @@ def work(job):
             if lab in DIRECT:
                 add(im, box, LABELS.index(DIRECT[lab]))
             elif lab == "one":
-                add(*rotated(im, box, rng.uniform(55, 115)), LABELS.index("indexleft"))       # counter-clockwise: to the left
+                add(*rotated(im, box, rng.uniform(55, 115)), LABELS.index("indexright"))      # to the left of the picture: the person's right
                 add(im, box, NONE, 1) if rng.random() < 0.3 else None
             elif lab == "no_gesture" or folder in OTHER:
                 add(im, box, NONE, 1)
