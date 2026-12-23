@@ -6,7 +6,7 @@ hagrid_crops.py - training crops of thousands of people for train.py, from a pub
 The zip (1 GB, CC BY-SA 4.0, a sample of HaGRID, https://github.com/hukenovs/hagrid) is on
 https://huggingface.co/datasets/cj-mills/hagrid-sample-30k-384p
 Same classes as ours, nothing added. HaGRID has no left/right pointing: its raised index finger ("one") is turned
-on its side for that. Idle hands, other hand signs and background count as "none".
+on its side for that. Idle hands, other hand signs (upright and on their side) and background count as "none".
 """
 import argparse
 import json
@@ -54,6 +54,8 @@ def work(job):
                 continue
             if lab in DIRECT:
                 out.append((canvas(im, box), LABELS.index(DIRECT[lab]), user))
+                if DIRECT[lab] == "stop" and rng.random() < 0.3:
+                    out.append((canvas(im, box, rng.uniform(60, 115)), NONE, user))
             elif lab == "one":
                 for _ in range(2):
                     out.append((canvas(im, box, rng.uniform(60, 115)), LABELS.index("indexleft"), user))
@@ -61,6 +63,8 @@ def work(job):
                     out.append((canvas(im, box), NONE, user))
             elif lab == "no_gesture" or folder in OTHER:
                 out.append((canvas(im, box), NONE, user))
+                if folder in OTHER and lab == folder:       # or every hand lying on its side would pass as pointing
+                    out.append((canvas(im, box, rng.uniform(60, 115)), NONE, user))
         for _ in range(8 if i % 4 == 0 else 0):         # background: faces, clothes, rooms
             s = rng.uniform(0.12, 0.5) * min(w, h)
             x, y = rng.uniform(0, w - s), rng.uniform(0, h - s)

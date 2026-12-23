@@ -58,7 +58,7 @@ def warp(x, scale, angle, shift, flip):
 NORM, BACKGROUND = True, True
 NONE_WEIGHT = 0.3    # the detector already rejects most scenes without a hand, so do not over-learn "none"
 CNN_NONE_SHIFT, SVM_NONE_SHIFT = 1.0, 0.5    # subtracted from the "none" score: both layers are too cautious in unseen rooms
-CNN_MIN_PROB, SVM_MIN_SCORE = 0.45, -0.3     # as in pipeline.h
+CNN_MIN_PROB, SVM_MIN_SCORE = 0.0, -9.0      # as in pipeline.h; off, the "none" score alone decides
 FALSE_GESTURES = 0.05    # --people: "none" is raised until at most this share of other hands and scenes passes as a gesture
 RANDCONV, FOURIER = 0.0, 0.0     # share of training crops; 0.4 helped in unseen rooms but cost too much in known ones
 FOCAL_GAMMA = 0.0    # focal loss: above 0, training concentrates on the examples it still gets wrong
