@@ -2,6 +2,8 @@
 pipeline.py - PC copy of firmware/gesture_cam: same resize, crop and thresholds as pipeline.h.
 Keep the constants in step with the firmware.
 """
+import math
+
 import cv2
 import numpy as np
 import torch
@@ -22,6 +24,13 @@ def to_camera(rgb):
     """what the OV2640 delivers: 320x240 RGB565, expanded back to 8 bits"""
     im = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
     r, g, b = im[..., 0] >> 3, im[..., 1] >> 2, im[..., 2] >> 3
+    return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
+
+
+def from_rgb565(raw, w=320, h=240):
+    """frame bytes, high byte first -> the same RGB image as to_camera()"""
+    v = np.frombuffer(raw, ">u2").reshape(h, w).astype(int)
+    r, g, b = v >> 11, (v >> 5) & 63, v & 31
     return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
 
 
@@ -61,19 +70,26 @@ class Pipeline:
 
     def detect(self, cam):
         """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
-        lb, (sx, sy, bx, by) = letterbox(cam)
-        o = self.det.run(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None])
-        best, box = -1.0, None
+        # esp-dl widens RGB565 for the detector with zero bits; pipeline.h fills them (r << 3 | r >> 2) for the crop
+        lb, (sx, sy, bx, by) = letterbox(cam & np.array([0xF8, 0xFC, 0xF8], np.uint8))
+        self.raw = self.det.run_int(self.det.quantize(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None]))
+        o = {k: v * 2.0 ** self.det.exp[k] for k, v in self.raw.items()}
+        best, box, top = -1.0, None, 0.0      # top: best score that was rejected
         for s in range(3):
             sc, bb, st = torch.sigmoid(o[f"score{s}"][0, 0]), o[f"box{s}"][0], 8 << s
             y, x = divmod(int(sc.argmax()), sc.shape[1])
-            if float(sc[y, x]) > best:
+            # esp-dl compares int8 scores, so the threshold is rounded to this output's step: 0.15 -> 0.148 or 0.182
+            e = self.det.exp[f"score{s}"]
+            thr = math.floor(math.log(DET_THR / (1 - DET_THR)) * 2.0 ** -e + 0.5)
+            if self.raw[f"score{s}"][0, 0, y, x] < thr:
+                top = max(top, float(sc[y, x]))
+            elif float(sc[y, x]) > best:
                 best = float(sc[y, x])
                 cx, cy, b = x * st + st // 2, y * st + st // 2, bb[:, y, x].tolist()
                 box = [int((cx - b[0] * st - bx) * sx), int((cy - b[1] * st - by) * sy),
                        int((cx + b[2] * st - bx) * sx), int((cy + b[3] * st - by) * sy)]
-        if best < DET_THR:
-            return None, best
+        if box is None:
+            return None, top
         h, w = cam.shape[:2]
         return [min(max(box[0], 0), w - 1), min(max(box[1], 0), h - 1),
                 min(max(box[2], 0), w - 1), min(max(box[3], 0), h - 1)], best
