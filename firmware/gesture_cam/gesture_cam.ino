@@ -17,7 +17,7 @@
 #include "model_gesture_cnn.h"
 #include "model_hand_detect.h"
 
-DecisionLayer decisionLayer = DECISION_SVM;   // starting layer
+DecisionLayer decisionLayer = DECISION_CNN;   // starting layer
 
 #define STABLE_FRAMES 3
 #define HMIRROR       0      // set to 1 if indexleft / indexright come out swapped
@@ -111,6 +111,7 @@ void loop() {
   uint32_t t0 = millis();
   auto &hands = detector->detect(fb->buf, fb->width, fb->height);   // best hand first
   uint32_t tDet = millis() - t0;
+  if (!detector->hasMemory()) out.println("ERR not enough PSRAM for the hand detector");
 
   int cls = CLASS_NONE;
   if (!hands.empty()) {

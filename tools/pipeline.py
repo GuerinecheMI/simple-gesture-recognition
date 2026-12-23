@@ -12,7 +12,7 @@ from espdl_sim import EspdlModel
 
 DET_SIZE, CLS_SIZE = 224, 96
 DET_THR = 0.15          # firmware: DET_SCORE_THR
-CROP_SCALE = 1.25       # firmware: CROP_SCALE
+CROP_SCALE = 1.40       # firmware: CROP_SCALE
 
 
 def imread_rgb(path):
@@ -61,7 +61,15 @@ def square_crop(im, box, scale=CROP_SCALE):
     hi = np.maximum(np.array(a[1:]), lo + 1)
     area = ((hi - lo)[:, None] * (hi - lo)[None])[..., None]
     s = ii[hi][:, hi] - ii[lo][:, hi] - ii[hi][:, lo] + ii[lo][:, lo]
-    return s / area
+    return (2 * s + area) // (2 * area)       # rounded averages, 0..255
+
+
+def level(crop):
+    """same brightness and contrast for every crop, -1..1: finish() in train.py, cropToInput() in pipeline.h"""
+    v = crop.astype(np.int64)
+    mean = v.sum() / v.size
+    sd = max(math.sqrt(max((v * v).sum() / v.size - mean * mean, 0)), 0.06 * 255)
+    return np.clip((v - mean) / sd * 0.5, -1, 1)
 
 
 class Pipeline:
@@ -95,5 +103,5 @@ class Pipeline:
 
     def features(self, crop):
         """96x96 RGB 0..255 -> feature vector for the decision layers"""
-        x = torch.from_numpy((crop / 255.0 - 0.5) / 0.5).permute(2, 0, 1)[None]
+        x = torch.from_numpy(level(crop)).permute(2, 0, 1)[None]
         return self.cls.run(x)["features"][0].numpy()

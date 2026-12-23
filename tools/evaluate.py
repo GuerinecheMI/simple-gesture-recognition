@@ -15,7 +15,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
-CNN_MIN_PROB, SVM_MIN_SCORE = 0.60, 0.0      # firmware: pipeline.h
+CNN_MIN_PROB, SVM_MIN_SCORE = 0.45, -0.3     # firmware: pipeline.h
 
 
 def weights():

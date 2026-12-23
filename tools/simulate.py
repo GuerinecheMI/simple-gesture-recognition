@@ -97,12 +97,12 @@ def by_id(rows):
 
 def compare(d, names, raws, forced, p, dec, labels, check):
     from evaluate import decide
-    from pipeline import from_rgb565, square_crop
+    from pipeline import from_rgb565, level, square_crop
     none = labels.index("none")
 
     def cnn(kind, i, what, cam, box):
         crop = square_crop(cam, box)
-        q = p.cls.quantize(((crop / 255.0 - 0.5) / 0.5).transpose(2, 0, 1)[None])
+        q = p.cls.quantize(level(crop).transpose(2, 0, 1)[None])
         want = f"{zlib.crc32(q[0].permute(1, 2, 0).numpy().astype(np.int8).tobytes()):08x}"
         got = by_id(d.get(f"{kind}_CROP")).get(i, ["missing"])[0]
         check("crop (96x96x3 int8, CRC)", what, got == want, f"firmware {got}, python {want}")

@@ -9,9 +9,9 @@
 #include "decision_weights.h"
 
 #define DET_SCORE_THR 0.15f   // lower = finds more hands, more false boxes
-#define CROP_SCALE    1.25f   // crop side = longest box side x this (same as training)
-#define CNN_MIN_PROB  0.60f   // CNN layer: below this -> "none"
-#define SVM_MIN_SCORE 0.0f    // SVM layer: best score below this = no class claims it -> "none"
+#define CROP_SCALE    1.40f   // crop side = longest box side x this (same as training)
+#define CNN_MIN_PROB  0.45f   // CNN layer: below this -> "none"
+#define SVM_MIN_SCORE -0.3f   // SVM layer: best score below this = no class claims it -> "none"
 #define CLS_SIZE      96
 
 enum DecisionLayer { DECISION_CNN, DECISION_SVM };
@@ -28,7 +28,7 @@ public:
         m_model, m_image_preprocessor, DET_SCORE_THR, 0.5f, 10, {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}});
   }
   // frame = RGB565, high byte first. Widened here with the high bits repeated: esp-dl's own conversion fills
-  // zeros, which darkens the picture and loses hands. Best hand first; empty if none (or out of memory).
+  // zeros, which darkens the picture and loses hands. Best hand first; empty if none, or if hasMemory() is false.
   std::list<dl::detect::result_t> &detect(const uint8_t *frame, int W, int H) {
     static std::list<dl::detect::result_t> none;
     if (m_size != W * H) {
@@ -52,20 +52,23 @@ public:
     img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB888;
     return run(img);
   }
+  bool hasMemory() const { return m_rgb; }   // valid after detect()
 
 private:
   uint8_t *m_rgb = nullptr;
   int m_size = 0;
 };
 
-// Square around the box, black outside the frame, box-average resize, quantised straight into the
-// model input. frame = RGB565, high byte first (what the OV2640 driver delivers).
+// Square around the box, black outside the frame, box-average resize, levelled to the same brightness and
+// contrast as in training (finish() in train.py), quantised into the model input. frame = RGB565, high byte first (what the OV2640 driver delivers).
 static void cropToInput(const uint8_t *frame, int W, int H, const int *box, int8_t *dst, int exponent) {
   int bw = box[2] - box[0], bh = box[3] - box[1];
   int side = (int)((bw > bh ? bw : bh) * CROP_SCALE);
   if (side < 16) side = 16;
   const int x0 = (box[0] + box[2]) / 2 - side / 2, y0 = (box[1] + box[3]) / 2 - side / 2;
-  const float q = ldexpf(1.0f, -exponent);   // real value -> int8 step
+  uint8_t *px = (uint8_t *)dst;   // the 0..255 averages first, replaced by the quantised values below
+  uint32_t total = 0;
+  uint64_t squares = 0;
 
   for (int oy = 0; oy < CLS_SIZE; oy++) {
     int sy0 = oy * side / CLS_SIZE, sy1 = (oy + 1) * side / CLS_SIZE;
@@ -86,13 +89,29 @@ static void cropToInput(const uint8_t *frame, int W, int H, const int *box, int8
           sum[2] += (b << 3) | (b >> 2);
         }
       }
-      const float n = (float)((sy1 - sy0) * (sx1 - sx0));
+      const uint32_t n = (sy1 - sy0) * (sx1 - sx0);
       for (int c = 0; c < 3; c++) {
-        int s = (int)floorf((sum[c] / n / 255.0f - 0.5f) / 0.5f * q + 0.5f);
-        *dst++ = (int8_t)(s < -128 ? -128 : s > 127 ? 127 : s);
+        const uint32_t v = (2 * sum[c] + n) / (2 * n);
+        *px++ = v;
+        total += v;
+        squares += v * v;
       }
     }
   }
+
+  const int count = CLS_SIZE * CLS_SIZE * 3;
+  const double mean = (double)total / count;
+  double sd = sqrt((double)squares / count - mean * mean);
+  if (!(sd > 0.06 * 255)) sd = 0.06 * 255;
+  int8_t level[256];
+  for (int v = 0; v < 256; v++) {
+    double x = (v - mean) / sd * 0.5;            // training: (v - mean) / sd * 0.25 + 0.5, then to -1..1
+    x = x < -1 ? -1 : x > 1 ? 1 : x;
+    const double s = floor(ldexp(x, -exponent) + 0.5);
+    level[v] = (int8_t)(s < -128 ? -128 : s > 127 ? 127 : s);
+  }
+  px = (uint8_t *)dst;
+  for (int i = 0; i < count; i++) dst[i] = level[px[i]];
 }
 
 // Both layers are score[c] = dot(W[c], f) + B[c]; they differ in how W and B were trained and in how

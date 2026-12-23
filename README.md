@@ -46,9 +46,9 @@ Messages appear on both the UART port and the S3's native USB port, so either ca
 The CNN turns each crop into 128 numbers. Either layer then computes `score[c] = dot(W[c], features) + B[c]`
 and takes the highest score:
 
-- **CNN layer**: trained with the network; softmax probability, below 0.60 becomes "none".
-- **SVM layer**: a linear one-vs-rest SVM (scikit-learn) trained on the same features; if no class scores above 0,
-  the answer is "none".
+- **CNN layer**: trained with the network; softmax probability, below 0.45 becomes "none". This is the starting layer.
+- **SVM layer**: a linear one-vs-rest SVM (scikit-learn) trained on the same features; if no class scores above
+  -0.3, the answer is "none".
 
 The arithmetic is the same size, so the SVM costs no extra time. See `decide()` in `pipeline.h`.
 
@@ -57,21 +57,24 @@ The arithmetic is the same size, so the SVM costs no extra time. See `decide()` 
 INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board**, only in
 [simulation](#simulate-it-without-a-board).
 
-The full-frame rows use the corrected Python detector and the firmware's full-colour detector input. With esp-dl's own
-RGB565 conversion, which darkens the picture slightly, the detector finds fewer hands: 73.1% and 75.9%.
-
 | Test | CNN layer | SVM layer |
 |---|---|---|
-| Hand crops, last fifth of each recording (707) | 97.2% | 97.2% |
-| Full camera frames, same split (108): right gesture | 78.7% | 80.6% |
-| ... wrong gesture | 0 | 0 |
-| Scenes without a hand (601, mostly seen in training): false gestures | 1 | 2 |
+| Hand crops, last fifth of each recording (707) | 96.3% | 97.0% |
+| Full camera frames, same split (108): right gesture | 80.6% | 77.8% |
+| ... wrong gesture | 1 | 2 |
+| Scenes without a hand (601, mostly seen in training): false gestures | 10 | 12 |
+| Hand crops from a room left out of training, room A / room B: right gesture | 54% / 40% | 40% / 34% |
+| ... right when it answers | 85% / 80% | 78% / 83% |
 
-The frames without an answer are mostly the detector missing a hand held in front of a face (`indexright`: 7 of 22).
-The detector threshold (0.15) was chosen on these same 108 frames, so expect slightly less elsewhere.
+The full-frame misses are mostly the detector losing a hand held in front of a face, or cutting off the finger
+(`indexright`: 8 of 22). The settings were chosen on these same recordings, so expect somewhat less elsewhere.
 
-**It is reliable only in conditions like its training data.** That data is two recordings in two rooms. Trained on one
-room and tested on the other, only 30% (one way) and 7% (the other) of gestures are named correctly, and most errors are "none". For a new place or camera, record there and retrain.
+What made the CNN hold up better in unseen rooms (right gestures were 30% / 7% before): every crop is levelled to the same
+brightness and contrast, on the board too; training swaps in other backgrounds, uses badly placed boxes and weighs
+"none" less. Tried without a net gain: random convolutions, Fourier mixing, focal loss, an RBF SVM, a wider CNN.
+
+**A new room is still the weak point.** The training data is two recordings in two rooms. For a new place or camera,
+record there and retrain; that will help more than any setting.
 
 ## Simulate it without a board
 
