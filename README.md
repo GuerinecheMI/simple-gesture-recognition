@@ -114,4 +114,6 @@ Then compile and upload. Images use the un-mirrored camera view: `indexleft` mea
 ## Credits
 
 `models/espdet_pico_224_224_hand.espdl` is from [espressif/esp-dl](https://github.com/espressif/esp-dl/tree/master/models/hand_detect)
-(MIT, see `models/LICENSE.esp-dl`). Inference uses [espdlx](https://github.com/salernosimone/arduino-espdlx) (MIT).
+(MIT, see `models/LICENSE.esp-dl`). `models/mobilenetv2_0_5_128_128_gesture.espdl` is from
+[the same project](https://github.com/espressif/esp-dl/tree/master/models/hand_gesture_recognition) (MIT); only
+`tools/test_espressif.py` uses it, the firmware does not. Inference uses [espdlx](https://github.com/salernosimone/arduino-espdlx) (MIT).
