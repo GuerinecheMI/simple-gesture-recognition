@@ -16,3 +16,4 @@ build/
 models/*.info
 models/*.json
 !models/labels.json
+!models/people_features.npz
