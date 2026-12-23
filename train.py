@@ -8,6 +8,8 @@ train.py - train the gesture CNN, then two interchangeable decision layers on it
     python train.py                       # train on 4/5 of each recording, test on the rest, export
     python train.py --holdout tight       # honest check: test on a room never trained on (no export)
     python train.py --holdout frames
+    python train.py --people data/hagrid.npz    # train on thousands of other people only (tools/hagrid_crops.py)
+                                                # and export: none of our photos are used, so all of them are a fair test
 """
 import argparse
 import json
@@ -57,6 +59,7 @@ NORM, BACKGROUND = True, True
 NONE_WEIGHT = 0.3    # the detector already rejects most scenes without a hand, so do not over-learn "none"
 CNN_NONE_SHIFT, SVM_NONE_SHIFT = 1.0, 0.5    # subtracted from the "none" score: both layers are too cautious in unseen rooms
 CNN_MIN_PROB, SVM_MIN_SCORE = 0.45, -0.3     # as in pipeline.h
+FALSE_GESTURES = 0.05    # --people: "none" is raised until at most this share of other hands and scenes passes as a gesture
 RANDCONV, FOURIER = 0.0, 0.0     # share of training crops; 0.4 helped in unseen rooms but cost too much in known ones
 FOCAL_GAMMA = 0.0    # focal loss: above 0, training concentrates on the examples it still gets wrong
 GRAY = 0.0           # share of training crops shown without colour; 0.5 did not help in unseen rooms
@@ -254,6 +257,51 @@ def quantize(net, d, x_calib, out):
                         error_report=False, export_test_values=True, verbose=0)
 
 
+def balance_none(s, y):
+    """what to add to the "none" score so that only FALSE_GESTURES of the "none" crops pass as a gesture"""
+    g = s.copy()
+    g[:, NONE] = -np.inf
+    return float(np.quantile((g.max(1) - s[:, NONE])[y == NONE], 1 - FALSE_GESTURES))
+
+
+def train_on_people(a):
+    """thousands of other people, one in ten kept aside to set the caution and to test"""
+    d = np.load(a.people)
+    x, y = torch.from_numpy(d["x"]).permute(0, 3, 1, 2), torch.from_numpy(d["y"]).long()
+    odd = torch.arange(len(y)) % 2 == 1                # there is only left pointing: mirror half of everything
+    x[odd], y = x[odd].flip(3), torch.where(odd, FLIP[y], y)
+    te = torch.from_numpy(d["user"] % 10 == 0)
+    print(f"train on {int((~te).sum())} crops, test on {int(te.sum())} of other people", flush=True)
+    if a.weights and Path(a.weights).exists():
+        c = torch.load(a.weights)
+        net, head = Backbone(c["ch"]), nn.Linear(c["ch"][-1], len(LABELS))
+        net.load_state_dict(c["net"]), head.load_state_dict(c["head"])
+        net.eval(), head.eval()
+    else:
+        _, (net, head) = fit(x[~te], y[~te], a.channels, a.epochs, batch=64)
+        if a.weights:
+            torch.save(dict(net=net.state_dict(), head=head.state_dict(), ch=a.channels), a.weights)
+    wc, bc = head.weight.detach().double().numpy(), head.bias.detach().double().numpy().copy()
+    pick = torch.nonzero(~te)[:, 0]
+    ws, bs = fit_svm(net, x[pick], y[pick], passes=2)
+    f, yt = embed(lambda b: net(clean(b)), x[te]).double().numpy(), y[te].numpy()
+    for name, w, b in (("CNN", wc, bc), ("SVM", ws, bs)):
+        b[NONE] += balance_none(f @ w.T + b, yt)
+        print(report(f"{name}, people it never saw", f @ w.T + b, yt))
+    export(net, x, pick, wc, bc, ws, bs, Path(a.out) if a.out else None)
+
+
+def export(net, x, idx, wc, bc, ws, bs, folder):
+    out = folder or ROOT / "models"
+    out.mkdir(parents=True, exist_ok=True)
+    quantize(net, wc.shape[1], clean(x[idx[torch.randperm(len(idx))[:256]]]), out)
+    header((folder or ROOT / "firmware/gesture_cam") / "decision_weights.h", wc, bc, ws, bs)
+    json.dump(LABELS, open(out / "labels.json", "w"))
+    from espdl_sim import EspdlModel
+    got, want = EspdlModel(str(out / "gesture_cnn.espdl")).self_test()
+    print("INT8 model vs esp-ppq test vector, max difference:", int(np.abs(got - want).max()))
+
+
 def evaluate(net, head, x, y, tr, te):
     wc, bc = head.weight.detach().double().numpy(), head.bias.detach().double().numpy().copy()
     bc[NONE] -= CNN_NONE_SHIFT
@@ -287,6 +335,8 @@ if __name__ == "__main__":
     ap.add_argument("--save", help="save the unseen-room features here, for tools/sweep_risk.py")
     ap.add_argument("--out", help="write the model and decision_weights.h here instead of into the project")
     ap.add_argument("--gray", type=float, default=GRAY)
+    ap.add_argument("--people", metavar="NPZ", help="train on this set of other people instead of our photos")
+    ap.add_argument("--weights", help="--people: save the trained network here, or reuse it if the file exists")
     ap.add_argument("--no-norm", action="store_true")
     ap.add_argument("--no-background", action="store_true")
     a = ap.parse_args()
@@ -295,6 +345,10 @@ if __name__ == "__main__":
     if a.threads:
         torch.set_num_threads(a.threads)
     torch.manual_seed(a.seed)
+    if a.people:
+        NONE_WEIGHT, CNN_NONE_SHIFT, SVM_NONE_SHIFT = 1.0, 0.0, 0.0
+        train_on_people(a)
+        sys.exit()
     d = np.load(a.data)
     x, y, src = torch.from_numpy(d["x"]).permute(0, 3, 1, 2), torch.from_numpy(d["y"]).long(), d["src"]
     test = d["block"] == 4 if a.holdout == "blocks" else src == (0 if a.holdout == "tight" else 1)
@@ -318,16 +372,4 @@ if __name__ == "__main__":
             np.savez(a.save, f=torch.cat(fs).numpy(), y=torch.cat(ys).numpy(),
                      ft=embed(lambda b: net(clean(b)), x[te]).numpy(), yt=yt, wc=wc, bc=bc, ws=ws, bs=bs)
     if a.holdout == "blocks":
-        out = Path(a.out) if a.out else ROOT / "models"
-        out.mkdir(parents=True, exist_ok=True)
-        idx = torch.nonzero(tr)[:, 0]
-        quantize(net, wc.shape[1], clean(x[idx[torch.randperm(len(idx))[:256]]]), out)
-        header((out if a.out else ROOT / "firmware/gesture_cam") / "decision_weights.h", wc, bc, ws, bs)
-        json.dump(LABELS, open(out / "labels.json", "w"))
-        from espdl_sim import EspdlModel
-        m = EspdlModel(str(out / "gesture_cnn.espdl"))
-        got, want = m.self_test()
-        print("INT8 model vs esp-ppq test vector, max difference:", int(np.abs(got - want).max()))
-        q = embed(lambda b: m.run(clean(b))["features"], x[te]).numpy()
-        report("INT8 CNN layer", q @ wc.T + bc, yt)
-        report("INT8 SVM layer", q @ ws.T + bs, yt)
+        export(net, x, torch.nonzero(tr)[:, 0], wc, bc, ws, bs, Path(a.out) if a.out else None)
