@@ -1,0 +1,14 @@
+diff --git a/target/xtensa/translate_tie_esp32s3.c b/target/xtensa/translate_tie_esp32s3.c
+index fe1e76d..e744932 100644
+--- a/target/xtensa/translate_tie_esp32s3.c
++++ b/target/xtensa/translate_tie_esp32s3.c
+@@ -3879,7 +3879,8 @@ static void translate_wr_mask_gpio_out_s3(DisasContext *dc, const OpcodeArg arg[
+ void HELPER(ld_accx_s3)(CPUXtensaState *env, uint64_t data)
+ {
+     CPUXtensaEsp32s3State* tie = (CPUXtensaEsp32s3State*)(env->ext);
+-    tie->ACCX = data & 0x000000ffffffffff;
++    // ACCX is a signed 40-bit register held in an int64_t
++    tie->ACCX = sextract64(data, 0, 40);
+     return;
+ }
+ 

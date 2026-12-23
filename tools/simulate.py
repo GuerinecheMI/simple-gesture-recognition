@@ -1,0 +1,209 @@
+"""
+simulate.py - run the real firmware code in Espressif's QEMU and compare it with the Python pipeline.
+
+    python tools/simulate.py                     # build, run, compare; exit code 1 on any difference
+    python tools/simulate.py --no-build          # reuse build/sim
+    python tools/simulate.py --soak 20           # longer memory test
+
+tools/setup_sim.sh installs what this needs (Linux x86_64) in build/simtools. QEMU must have tools/qemu-accx.patch:
+Espressif's 20261109 release computes the detector's score layers wrongly.
+"""
+import argparse
+import re
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "tools")]
+FW, OUT, SIMTOOLS = ROOT / "firmware", ROOT / "build/sim", ROOT / "build/simtools/bin"
+FQBN = "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app,FlashSize=8M,CDCOnBoot=default"
+FLASH_SIZE, FRAMES_ADDR, FRAME_BYTES = 8 << 20, 0x400000, 320 * 240 * 2
+PER_RUN = (FLASH_SIZE - FRAMES_ADDR - 4096) // FRAME_BYTES
+OUTPUTS = ("score0", "box0", "score1", "box1", "score2", "box2")
+CRASH = re.compile(r"Guru Meditation|Backtrace:|abort\(\)|assert failed|rst:0x(?!1 )|CORRUPT HEAP|Stack canary")
+
+
+def build(cli, sketch):
+    out = OUT / sketch
+    subprocess.run([cli, "compile", "--fqbn", FQBN, "--output-dir", str(out), "--build-property",
+                    f"compiler.cpp.extra_flags=-I{FW / 'gesture_cam'}", str(FW / sketch)], check=True)
+
+
+def qemu(exe, sketch, name, until, timeout, extra=b""):
+    """boot a sketch with extra bytes at FRAMES_ADDR; returns the serial output"""
+    flash = bytearray((OUT / sketch / f"{sketch}.ino.merged.bin").read_bytes()[:FRAMES_ADDR])
+    flash += b"\xff" * (FRAMES_ADDR - len(flash)) + extra
+    flash += b"\xff" * (FLASH_SIZE - len(flash))
+    img, log = OUT / f"{name}.bin", OUT / f"{name}.log"
+    img.write_bytes(flash)
+    log.write_bytes(b"")
+    p = subprocess.Popen([exe, "-M", "esp32s3", "-m", "8M", "-display", "none", "-monitor", "none", "-no-reboot",
+                          "-drive", f"file={img},if=mtd,format=raw",
+                          "-global", "driver=ssi_psram,property=is_octal,value=true",
+                          "-serial", f"file:{log}"], stdin=subprocess.DEVNULL)
+    t0 = time.time()
+    text = ""
+    try:
+        while time.time() - t0 < timeout and p.poll() is None:
+            time.sleep(0.5)
+            text = log.read_text(errors="replace")
+            if re.search(until, text) or CRASH.search(text):
+                time.sleep(3)              # anything that goes wrong right afterwards should be seen too
+                break
+    finally:
+        p.kill()
+        p.wait()
+        img.unlink()
+    return log.read_text(errors="replace")
+
+
+class Check:
+    """collects PASS / FAIL per stage"""
+    def __init__(self):
+        self.n, self.bad = {}, {}
+
+    def __call__(self, stage, what, ok, detail=""):
+        self.n[stage] = self.n.get(stage, 0) + 1
+        if not ok:
+            self.bad.setdefault(stage, []).append(f"{what}: {detail}")
+
+    def report(self):
+        for s, n in self.n.items():
+            b = self.bad.get(s, [])
+            print(f"{'FAIL' if b else 'PASS'}  {s}: {n - len(b)}/{n}")
+            for line in b[:12]:
+                print("        " + line)
+        return not self.bad
+
+
+def parse(log):
+    d = {}
+    for line in re.findall(r"^SIM (.*?)\r?$", log, re.M):
+        k, *v = line.split()
+        d.setdefault(k, []).append(v)
+    return d
+
+
+def by_id(rows):
+    return {int(r[0]): r[1:] for r in rows or []}
+
+
+def compare(d, names, raws, forced, p, dec, labels, check):
+    from evaluate import decide
+    from pipeline import from_rgb565, square_crop
+    none = labels.index("none")
+
+    def cnn(kind, i, what, cam, box):
+        crop = square_crop(cam, box)
+        q = p.cls.quantize(((crop / 255.0 - 0.5) / 0.5).transpose(2, 0, 1)[None])
+        want = f"{zlib.crc32(q[0].permute(1, 2, 0).numpy().astype(np.int8).tobytes()):08x}"
+        got = by_id(d.get(f"{kind}_CROP")).get(i, ["missing"])[0]
+        check("crop (96x96x3 int8, CRC)", what, got == want, f"firmware {got}, python {want}")
+        f = p.features(crop)
+        g = np.array(by_id(d.get(f"{kind}_FEAT")).get(i, []), float)
+        same = g.shape == f.shape and np.array_equal(g, f)
+        check("CNN features (128 values)", what, same,
+              f"{(g != f).sum()} differ, largest {np.abs(g - f).max():.6f}" if g.shape == f.shape else "missing")
+        r = by_id(d.get(f"{kind}_DECIDE")).get(i, ["missing", "nan", "missing", "nan"])
+        for k, layer in enumerate(("CNN", "SVM")):
+            c, conf = decide(layer, *dec[layer], f, none)
+            check(f"{layer} decision (label, value within 1e-5)", what,
+                  r[2 * k] == labels[c] and abs(float(r[2 * k + 1]) - conf) < 1e-5,
+                  f"firmware {r[2 * k]} {r[2 * k + 1]}, python {labels[c]} {conf:.6f}")
+        return r
+
+    for i, (name, raw) in enumerate(zip(names, raws)):
+        cam = from_rgb565(raw)
+        check("frame bytes (CRC)", name, by_id(d.get("FRAME")).get(i) == [f"{zlib.crc32(raw):08x}"], "corrupted in flash")
+        box, score = p.detect(cam)
+        want = [f"{zlib.crc32(p.raw[o][0].permute(1, 2, 0).numpy().astype(np.int8).tobytes()):08x}" for o in OUTPUTS]
+        got = by_id(d.get("DETOUT")).get(i, [])
+        check("detector network (6 output tensors, CRC)", name, got == want,
+              "differs in " + " ".join(o for o, a, b in zip(OUTPUTS, got, want) if a != b))
+        r = by_id(d.get("DET")).get(i, ["missing"])
+        py = ["none"] if box is None else [f"{score:.6f}", *map(str, box)]
+        same = r == py or len(r) == len(py) == 5 and r[1:] == py[1:] and abs(float(r[0]) - score) < 2e-6
+        check("detector result (box, score)", name, same, f"firmware {' '.join(r)}, python {' '.join(py)}")
+        line = f"  {name:18s} firmware: {' '.join(r)}"
+        if len(r) == 5:                       # crop and CNN are judged on the firmware's own box
+            v = cnn("DET", i, name, cam, [int(x) for x in r[1:]])
+            line += f" | cnn {v[0]} {float(v[1]):.2f} | svm {v[2]} {float(v[3]):+.2f}"
+        print(line + f" | {'same' if same else 'python: ' + ' '.join(py)}")
+    for i, (fr, box) in enumerate(forced):
+        cnn("BOX", i, f"{names[fr]} {box}", from_rgb565(raws[fr]), box)
+
+
+def soak(d, passes, check):
+    rows = [list(map(int, r)) for r in d.get("HEAP", [])]
+    for n, internal, block, psram, pblock in rows:
+        print(f"  after {n:4d} frames: internal free {internal} (largest block {block}), PSRAM free {psram} (largest {pblock})")
+    check("memory: free heap and PSRAM equal after every pass", "soak",
+          len(rows) == passes > 1 and all(r[1:] == rows[0][1:] for r in rows), str(rows))
+    n, changed = d.get("SOAK", [["0", "missing"]])[0]
+    print(f"  {n} consecutive frames, results that changed: {changed}; loop task stack never used:",
+          d.get("STACK", [["?"]])[0][0], "bytes")
+    check("same results on every pass", "soak", changed == "0", changed)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--cli", default=str(SIMTOOLS / "arduino-cli"))
+    ap.add_argument("--qemu", default=str(SIMTOOLS / "qemu-system-xtensa"))
+    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--soak", type=int, default=4, metavar="PASSES", help="memory test: passes over the first 27 frames")
+    ap.add_argument("--timeout", type=int, default=1800, help="seconds per QEMU run")
+    a = ap.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    if not a.no_build:
+        for s in ("sim_test", "gesture_cam"):
+            build(a.cli, s)
+
+    from evaluate import weights
+    from pipeline import Pipeline
+    from sim_frames import FORCED, frames, rgb565
+    labels, dec = weights()
+    p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
+    fr = {n: rgb565(im) for n, im in frames().items()}
+    names = list(fr)
+    batches = [names[i:i + PER_RUN] for i in range(0, len(names), PER_RUN)]
+    # the forced boxes run in the batch that holds their frame, the memory test in the batch with most hands
+    forced = [[(b.index(n), box) for n, box in FORCED if n in b] for b in batches]
+
+    def image(k):
+        head = struct.pack("<4s3Ii", b"SIMF", len(batches[k]), len(forced[k]), 0 if k else a.soak, p.cls.exp["input"])
+        head += b"".join(struct.pack("<5i", f, *b) for f, b in forced[k])
+        return head.ljust(4096, b"\0") + b"".join(fr[n] for n in batches[k])
+
+    check = Check()
+    with ThreadPoolExecutor() as ex:
+        cam = ex.submit(qemu, a.qemu, "gesture_cam", "gesture_cam", "ERR|READY", 180)
+        runs = [ex.submit(qemu, a.qemu, "sim_test", f"sim_test_{k}", "SIM DONE|SIM ERR", a.timeout, image(k))
+                for k in range(len(batches))]
+    for k, r in enumerate(runs):
+        d = parse(r.result())
+        print(f"\nrun {k}: {len(batches[k])} frames, {len(forced[k])} given boxes (log: {OUT / f'sim_test_{k}.log'})")
+        check("no crash, run completed", f"run {k}", "DONE" in d and not CRASH.search(r.result()), r.result()[-400:])
+        check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
+        compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, dec, labels, check)
+        if k == 0 and a.soak:
+            soak(d, a.soak, check)
+    log = cam.result()
+    print("\ngesture_cam without a camera:")
+    print("\n".join("  " + x for x in log.splitlines() if re.search(r"SELFTEST|ERR|camera|READY", x)))
+    check("gesture_cam stops at camera init, no crash", "boot", "SELFTEST PASS" in log and "ERR camera init" in log
+          and not CRASH.search(log), log[-400:])
+    print()
+    ok = check.report()
+    print("\nEmulated, so not covered: camera and image quality, pins, real speed, power.")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

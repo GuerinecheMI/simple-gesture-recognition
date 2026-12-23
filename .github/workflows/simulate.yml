@@ -1,0 +1,25 @@
+name: Simulate firmware
+on: workflow_dispatch      # manual only: Actions tab > Simulate firmware > Run workflow
+permissions:
+  contents: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: >
+          sudo apt-get update && sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv
+          libglib2.0-dev libpixman-1-dev libslirp-dev libgcrypt20-dev
+      - run: tools/setup_sim.sh
+        env:
+          TORCH_INDEX: https://download.pytorch.org/whl/cpu
+      - run: build/simtools/venv/bin/python tools/simulate.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: serial-logs
+          path: build/sim/*.log

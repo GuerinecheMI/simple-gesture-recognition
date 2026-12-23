@@ -27,12 +27,13 @@ def weights():
 
 
 def decide(layer, w, b, f, none):
+    """-> class, score (SVM) or probability (CNN)"""
     s = w @ f + b
     c = int(s.argmax())
     if layer == "SVM":
-        return none if s[c] < SVM_MIN_SCORE else c
-    p = np.exp(s - s[c])
-    return none if 1 / p.sum() < CNN_MIN_PROB else c
+        return none if s[c] < SVM_MIN_SCORE else c, s[c]
+    p = 1 / np.exp(s - s[c]).sum()
+    return none if p < CNN_MIN_PROB else c, p
 
 
 def work(job):
@@ -52,7 +53,7 @@ def work(job):
             out.append((y, none, none, 0))
             continue
         f = p.features(square_crop(cam, box))
-        out.append((y, *(decide(k, *dec[k], f, none) for k in ("CNN", "SVM")), 1))
+        out.append((y, *(decide(k, *dec[k], f, none)[0] for k in ("CNN", "SVM")), 1))
     return out
 
 

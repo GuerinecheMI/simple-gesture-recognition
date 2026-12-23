@@ -54,7 +54,11 @@ The arithmetic is the same size, so the SVM costs no extra time. See `decide()` 
 
 ## Measured results
 
-INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board.**
+INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board**, only in
+[simulation](#simulate-it-without-a-board).
+
+The full-frame rows were measured before two small errors in the Python detector were fixed (its input colours and the
+rounding of its threshold; the firmware was right). Run `tools/evaluate.py` on the frames again to update them.
 
 | Test | CNN layer | SVM layer |
 |---|---|---|
@@ -68,6 +72,27 @@ The detector threshold (0.15) was chosen on these same 108 frames, so expect sli
 
 **It is reliable only in conditions like its training data.** That data is two recordings in two rooms. Trained on one
 room and tested on the other, accuracy falls below 50% on most gestures, and most errors are "none". For a new place or camera, record there and retrain.
+
+## Simulate it without a board
+
+Runs the compiled firmware in Espressif's QEMU and compares it with the Python pipeline on the same frame bytes.
+Linux x86_64:
+
+```bash
+sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev libgcrypt20-dev
+PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages in build/simtools (about 13 GB)
+build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
+```
+
+Or on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
+
+- `firmware/sim_test` includes the unmodified `gesture_cam/pipeline.h` and reads frames from flash instead of a camera.
+- Compared exactly: the detector's six output tensors, box, crop and 128 features. Score and decisions: to rounding.
+- It also checks free memory over repeated frames, and that `gesture_cam` stops cleanly when there is no camera.
+- QEMU is built from source with `tools/qemu-accx.patch`. The 20261109 release loads negative 40-bit values without
+  their sign (`EE.LD.ACCX.IP`), which makes the detector report a hand with score 1.00 in every frame.
+
+It says nothing about camera image quality, pins, speed or accuracy.
 
 ## Retrain
 
