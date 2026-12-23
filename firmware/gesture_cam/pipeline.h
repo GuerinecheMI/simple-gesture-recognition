@@ -27,6 +27,35 @@ public:
     m_postprocessor = new dl::detect::ESPDetPostProcessor(
         m_model, m_image_preprocessor, DET_SCORE_THR, 0.5f, 10, {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}});
   }
+  // frame = RGB565, high byte first. Widened here with the high bits repeated: esp-dl's own conversion fills
+  // zeros, which darkens the picture and loses hands. Best hand first; empty if none (or out of memory).
+  std::list<dl::detect::result_t> &detect(const uint8_t *frame, int W, int H) {
+    static std::list<dl::detect::result_t> none;
+    if (m_size != W * H) {
+      heap_caps_free(m_rgb);
+      m_rgb = (uint8_t *)heap_caps_aligned_alloc(16, W * H * 3, MALLOC_CAP_SPIRAM);
+      m_size = m_rgb ? W * H : 0;
+    }
+    if (!m_rgb) return none;
+    uint8_t *d = m_rgb;
+    for (int i = 0; i < W * H; i++, frame += 2) {
+      uint16_t v = ((uint16_t)frame[0] << 8) | frame[1];
+      uint8_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
+      *d++ = (r << 3) | (r >> 2);
+      *d++ = (g << 2) | (g >> 4);
+      *d++ = (b << 3) | (b >> 2);
+    }
+    dl::image::img_t img = {};
+    img.data = m_rgb;
+    img.width = W;
+    img.height = H;
+    img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB888;
+    return run(img);
+  }
+
+private:
+  uint8_t *m_rgb = nullptr;
+  int m_size = 0;
 };
 
 // Square around the box, black outside the frame, box-average resize, quantised straight into the

@@ -33,15 +33,6 @@ static void readFlash(void *dst, uint32_t offset, size_t n) { ESP_ERROR_CHECK(es
 static void loadFrame(int i) { readFlash(frame, 4096 + (uint32_t)i * FRAME_BYTES, FRAME_BYTES); }
 static uint32_t crc(const void *p, size_t n) { return esp_rom_crc32_le(0, (const uint8_t *)p, n); }   // = zlib.crc32
 
-static dl::image::img_t asImage() {
-  dl::image::img_t img = {};
-  img.data = frame;
-  img.width = W;
-  img.height = H;
-  img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
-  return img;
-}
-
 static void printCnn(const char *kind, int id, const int *box) {
   float f[NUM_FEATURES], pCnn, sSvm;
   cropToInput(frame, W, H, box, crop, hdr.cropExponent);
@@ -61,7 +52,7 @@ static void printHeap(int n) {
 
 // What gesture_cam.ino's loop() does with one frame, reduced to a checksum of the results
 static uint32_t runOnce() {
-  auto &hands = detector->run(asImage());
+  auto &hands = detector->detect(frame, W, H);
   if (hands.empty()) return 0;
   struct { float f[NUM_FEATURES], conf[2]; int cls[2], box[4]; } r;
   memcpy(r.box, hands.front().box.data(), sizeof r.box);
@@ -88,7 +79,7 @@ void setup() {
     loadFrame(i);
     Serial.printf("SIM FRAME %d %08x\n", i, (unsigned)crc(frame, FRAME_BYTES));
     uint32_t t0 = millis();
-    auto &hands = detector->run(asImage());
+    auto &hands = detector->detect(frame, W, H);
     uint32_t ms = millis() - t0;
     Serial.printf("SIM DETOUT %d", i);
     for (const char *name : OUTPUTS) {

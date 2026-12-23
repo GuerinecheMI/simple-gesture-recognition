@@ -57,8 +57,8 @@ The arithmetic is the same size, so the SVM costs no extra time. See `decide()` 
 INT8 weights, on the PC, with the integer arithmetic the board uses. **Not yet run on a physical board**, only in
 [simulation](#simulate-it-without-a-board).
 
-The full-frame rows were measured before two small errors in the Python detector were fixed (its input colours and the
-rounding of its threshold; the firmware was right). Run `tools/evaluate.py` on the frames again to update them.
+The full-frame rows use the corrected Python detector and the firmware's full-colour detector input. With esp-dl's own
+RGB565 conversion, which darkens the picture slightly, the detector finds fewer hands: 73.1% and 75.9%.
 
 | Test | CNN layer | SVM layer |
 |---|---|---|
@@ -71,7 +71,7 @@ The frames without an answer are mostly the detector missing a hand held in fron
 The detector threshold (0.15) was chosen on these same 108 frames, so expect slightly less elsewhere.
 
 **It is reliable only in conditions like its training data.** That data is two recordings in two rooms. Trained on one
-room and tested on the other, accuracy falls below 50% on most gestures, and most errors are "none". For a new place or camera, record there and retrain.
+room and tested on the other, only 30% (one way) and 7% (the other) of gestures are named correctly, and most errors are "none". For a new place or camera, record there and retrain.
 
 ## Simulate it without a board
 

@@ -70,8 +70,7 @@ class Pipeline:
 
     def detect(self, cam):
         """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
-        # esp-dl widens RGB565 for the detector with zero bits; pipeline.h fills them (r << 3 | r >> 2) for the crop
-        lb, (sx, sy, bx, by) = letterbox(cam & np.array([0xF8, 0xFC, 0xF8], np.uint8))
+        lb, (sx, sy, bx, by) = letterbox(cam)
         self.raw = self.det.run_int(self.det.quantize(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None]))
         o = {k: v * 2.0 ** self.det.exp[k] for k, v in self.raw.items()}
         best, box, top = -1.0, None, 0.0      # top: best score that was rejected

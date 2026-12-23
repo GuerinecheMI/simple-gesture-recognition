@@ -109,12 +109,7 @@ void loop() {
   if (!fb) { out.println("ERR no frame"); delay(100); return; }
 
   uint32_t t0 = millis();
-  dl::image::img_t img = {};
-  img.data = fb->buf;
-  img.width = fb->width;
-  img.height = fb->height;
-  img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
-  auto &hands = detector->run(img);          // best hand first
+  auto &hands = detector->detect(fb->buf, fb->width, fb->height);   // best hand first
   uint32_t tDet = millis() - t0;
 
   int cls = CLASS_NONE;
