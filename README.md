@@ -18,8 +18,18 @@
 
 ## ⚡ Flash it
 
-You need an ESP32-S3 with **8 MB flash** and **OPI PSRAM**, an OV2640 camera, and the `esp32` boards package from
-Arduino IDE.
+You need an ESP32-S3 with **8 MB flash** and **OPI PSRAM** and an OV2640 camera.
+
+**Paste it into the Arduino IDE:** everything is in one file.
+
+1. Boards Manager: install **esp32** by Espressif. Library Manager: install **espdlx**.
+2. Open [gesture_cam_single.ino](https://raw.githubusercontent.com/GuerinecheMI/simple-gesture-recognition/main/arduino/gesture_cam_single/gesture_cam_single.ino),
+   press Ctrl+A and Ctrl+C, and paste it into an empty sketch. It is almost 1 MB, so give the IDE a moment.
+3. Tools menu: Board **ESP32S3 Dev Module**, PSRAM **OPI PSRAM**, Flash Size **8MB**, Partition Scheme **8M with spiffs
+   (3MB APP/1.5MB SPIFFS)**.
+4. Does your board wire the camera differently? Change the pins in `initCamera()`. Then Upload.
+
+**Or flash the finished firmware** (Windows, needs only the esp32 boards package):
 
 ```powershell
 .\flash.ps1
@@ -38,7 +48,7 @@ SPEED 8.7 fps, slowest frame 149 ms
 Send `c` or `s` to let the CNN or the SVM decide.
 
 <details>
-<summary><b>From Arduino IDE</b></summary>
+<summary><b>From Arduino IDE, with the sketch in its separate files</b></summary>
 
 Install the `espdlx` library (1.2.0), open `firmware/gesture_cam/gesture_cam.ino` and choose:
 
@@ -60,6 +70,7 @@ Messages appear on both the UART port and the S3's native USB port, so either ca
 |---|---|
 | left and right swapped | `HMIRROR 1` in `gesture_cam.ino` |
 | `ERR camera init` | change the pins in `initCamera()` to match your board |
+| `ERR ... damaged` | the text did not arrive complete: copy and paste the whole file again |
 | `ERR hand detector` | PSRAM is off, or too small |
 | `hand detector in SLOW memory` | something else took the fast memory: it works, but at about 5 instead of 8 fps |
 | `SELFTEST FAIL` | the board does not reproduce the PC result: check PSRAM and the espdlx version (1.2.0) |
@@ -205,12 +216,13 @@ python tools/adapt_layers.py --tight img --frames img/source --frames-mirrored
 python tools/fit_layers.py --write
 ```
 
-Then compile and upload. More photos from new rooms, above all of pointing left and right, help more than any setting.
+Then compile and upload (`python tools/make_single.py` updates the one-file sketch). More photos from new rooms, above all of pointing left and right, help more than any setting.
 
 ## 📁 What is where
 
 | | |
 |---|---|
+| `arduino/gesture_cam_single` | the sketch as one file to paste, made by `tools/make_single.py` |
 | `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
 | `firmware/live_sim` | the whole app with a pretend camera, for the emulator |

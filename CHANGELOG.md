@@ -12,6 +12,7 @@ not measured yet
 - No second look any more: it took 248 ms and hardly ever had a say
 - At most 185 ms per frame, a third camera buffer, serial output that no longer holds up the picture
 - Prints its speed every 5 seconds
+- The whole sketch as one file to paste into the Arduino IDE: `arduino/gesture_cam_single`
 - The emulator can run at the speed of the real chip, checked against Espressif's measurements
 
 ## 1.2
