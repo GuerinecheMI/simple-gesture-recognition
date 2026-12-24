@@ -145,8 +145,12 @@ def augment(x, y, pool=None):
     return finish(x), y
 
 
-def fit(x, y, ch, epochs, lr=2e-3, batch=32):
+def fit(x, y, ch, epochs, lr=2e-3, batch=32, start=None):
+    """start: file with a trained network to continue from"""
     net, head = Backbone(ch), nn.Linear(ch[-1], len(LABELS))
+    if start:
+        c = torch.load(start)
+        net.load_state_dict(c["net"]), head.load_state_dict(c["head"])
     drop = nn.Dropout(0.2)
     params = [*net.parameters(), *head.parameters()]
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=2e-2)
@@ -311,6 +315,10 @@ def train_on_people(a):
 
 
 def export(net, x, idx, wc, bc, ws, bs, folder):
+    from hagrid_wide import WIDE_CANVAS
+    from pipeline import CROP_SCALE
+    if not folder and abs(CROP - CROP_SCALE / WIDE_CANVAS) > 1e-6:
+        sys.exit("not written: the firmware shows the CNN a wider crop than this network learned from. Use tools/train_wide.py")
     out = folder or ROOT / "models"
     out.mkdir(parents=True, exist_ok=True)
     quantize(net, wc.shape[1], clean(x[idx[torch.randperm(len(idx))[:256]]]), out)

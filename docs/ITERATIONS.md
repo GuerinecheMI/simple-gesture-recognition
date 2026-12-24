@@ -25,10 +25,14 @@ All numbers use the integer arithmetic of the chip.
 | 5 | The same, less cautious and looking twice | 85% | 77% | **41%** of crops | ❌ Rejected: sees gestures everywhere |
 | 6 | Our CNN trained on 4,324 other people | 60% | 50% | 0.2% of photos | Almost no false gestures, pointing fails |
 | 7 | 6 + our photos in the last layers | 87% | 62% | 1.3% of photos | Good crops, pointing still weak on full frames |
-| 8 | **7 + second look for like / left / right** | **87%** | **74%** | 1.3% of photos | ✅ **Shipped** |
+| 8 | **7 + second look for like / left / right** | **87%** | **74%** | 1.3% of photos | ✅ **Shipped** (1.0) |
+| 9 | 8 with a wider crop around the hand | 77% ³ | 75% | 1.0% of photos | ❌ Not worth it, see below |
+| 10 | 8 + picture smoothed before looking for the hand | not measured | not measured | – | ✅ **Shipped** (1.1), for noisy pictures |
+| 11 | Wider crop after all, up to three hands per frame, trained on camera-like pictures | not measured | not measured | – | ✅ **Shipped** (1.2), judged with the pretend camera |
 
 ¹ Counts only photos where the detector found a hand. From step 3 on, a missed hand counts as wrong.<br>
-² Three gestures only, so not comparable with the other rows. Not in the chart.
+² Three gestures only, so not comparable with the other rows. Not in the chart.<br>
+³ Our crops end just around the hand, so the wider crop shows black there. Only the full frames are a fair test.
 
 *False gestures*: "crops" are cuttings without a gesture that skip the detector; "photos" are whole pictures without a
 hand, which is what the board would see. The two cannot be compared with each other.
@@ -74,6 +78,48 @@ those three, it cannot add false gestures.
 |---|:-:|:-:|:-:|:-:|:-:|
 | Before | 97% | 78% | 81% | 21% | 31% |
 | After | 97% | 78% | 70% | **64%** | **62%** |
+
+### 9 · A wider crop looked great on strangers only
+On public photos the detector cut off the pointing finger in 97 of 126 cases. A CNN with a wider crop got 80%
+of the pointing right there instead of 57%. On our own full frames it reached 8% for left and 58% for right by itself, and
+with the second look 75% overall, one point more than before. Strangers' photos misled us again.
+
+### 10 · Watch through a camera, not at photos
+We gave the unchanged app a pretend OV2640 in the emulator. With noise added it saw almost nothing. Tested one by one,
+colours, contrast, softness, dark corners and the INT8 conversion made hardly any difference; noise did:
+
+| 60 hands, noise of 8 grey levels | hands found |
+|---|:-:|
+| No noise | 57 |
+| As in 1.0: the picture is shrunk by picking single pixels, which keeps all the noise | 28 |
+| Shrunk by averaging instead | 48 |
+| **Smoothed first, then shrunk as before (1.1)** | **56** |
+
+It is not a bug: the detector is sensitive to noise, and picking single pixels is simply the fast way to shrink a picture.
+The OV2640 datasheet (40 dB) means about 2.5 grey levels in good light, so 8 stands for poor light.
+
+### 11 · Fix what the pretend camera shows
+Version 1.1 reported 56 of 100 gestures of strangers: every palm and three quarters of the thumbs, but 12 of 40 for left
+and 1 of 40 for right. Looking at where the pointing got lost:
+
+| What was wrong | What we did |
+|---|---|
+| A quarter of the pointing hands scored just below the detector's limit | Limit from 0.15 to 0.06; the CNN sorts out the extra boxes |
+| The best box was a face or half a hand | If it shows no gesture, try the second and third box |
+| The finger was outside the crop | Crop 1.8 instead of 1.4 times the box, with a CNN trained for it |
+| The second look took strangers' fingers for thumbs | It only decides when the CNN is unsure |
+| One lost frame started the count again | Keep the last box for one frame, and report at 3 of 5 instead of 3 in a row |
+
+Same 100 gestures, reported by the app in the emulator: 56% to **85%** in bright light and 56% to **81%** indoors. All of this
+was tuned on those pictures, so the last word went to 100 gestures of other people: **91% and 88%**, and
+90% and 90% when only the hand is turned and the person stays upright.
+
+**What we left out.** Turning the picture by 90° before looking for the hand found nearly all pointing hands: 95% instead of
+69% for left. But our pointing photos are upright photos turned on their side, and turning them back simply undoes that. With
+the person upright and only the hand turned it gave 66% instead of 60%, so it would mostly have improved the test.
+
+**The open question** is our own photos. In step 9 the wider crop gained nothing on them. The CNN has since learned from upright
+people with only the hand turned, which looks more like our photos, but nobody has checked yet.
 
 ## Getting it onto the chip
 

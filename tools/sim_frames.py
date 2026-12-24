@@ -63,7 +63,7 @@ def frames():
     for s in (10, 20, 40, 60, 90):
         f[f"noisy{s}"] = np.clip(base + rng.normal(0, s, base.shape), 0, 255).astype(np.uint8)
     f["dark"] = (base * 0.12).astype(np.uint8)
-    f["threshold"] = paste([("five", 38, 80, 40)])    # best score 0.148: below 0.15, but the int8 threshold rounds down to it
+    f["threshold"] = paste([("one", 30, 84, 40)])     # best score 0.047: below 0.06, but the int8 threshold rounds down to it
     return f
 
 
@@ -77,5 +77,5 @@ FORCED = [(n, b) for n in ("hand_five", "noise") for b in (
 FORCED += [(n, b) for n in ("black", "white", "grey", "checker", "gradient", "dark", "contrast50", "contrast30", "contrast24",
                             "contrast20", "contrast17", "contrast14", "contrast11", "contrast8", "contrast6", "contrast4")
            for b in ((60, 30, 220, 190), (0, 0, 319, 239), (100, 100, 140, 140), (300, 200, 319, 239))]
-# longest sides where side * CROP_SCALE (1.40) lands on a whole number and float32 and double round differently
+# longest sides where side * CROP_SCALE lands on a whole number, so that a rounding error would show
 FORCED += [("hand_five", (70, 30, 70 + n, 30 + n)) for n in (45, 85, 90, 165, 170, 175, 180)]

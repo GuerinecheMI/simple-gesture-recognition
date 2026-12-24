@@ -11,8 +11,10 @@ import torch
 from espdl_sim import EspdlModel
 
 DET_SIZE, CLS_SIZE = 224, 96
-DET_THR = 0.15          # firmware: DET_SCORE_THR
-CROP_SCALE = 1.40       # firmware: CROP_SCALE
+DET_THR = 0.06          # firmware: DET_SCORE_THR
+NMS_IOU = 0.5
+MAX_HANDS = 3           # firmware: MAX_HANDS
+CROP_SCALE = 1.80       # firmware: CROP_SCALE
 
 
 def imread_rgb(path):
@@ -34,6 +36,16 @@ def from_rgb565(raw, w=320, h=240):
     return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
 
 
+def smooth(im):
+    """1 4 6 4 1 both ways, edges repeated: HandDetector::detect() in pipeline.h"""
+    k = (1, 4, 6, 4, 1)
+    h, w = im.shape[:2]
+    p = np.pad(im.astype(np.int32), ((0, 0), (2, 2), (0, 0)), "edge")
+    p = sum(v * p[:, i:i + w] for i, v in enumerate(k))
+    p = np.pad(p, ((2, 2), (0, 0), (0, 0)), "edge")
+    return ((sum(v * p[i:i + h] for i, v in enumerate(k)) + 128) >> 8).astype(np.uint8)
+
+
 def letterbox(im):
     """esp-dl ImagePreprocessor: nearest-neighbour, centred, grey 114 border"""
     h, w = im.shape[:2]
@@ -50,7 +62,7 @@ def letterbox(im):
 def square_crop(im, box, scale=CROP_SCALE):
     """square around the box centre, black outside the frame, box-average resize to 96x96"""
     h, w = im.shape[:2]
-    # float32 like the firmware: 170 * 1.4 is 238 there, but 237.99999999999997 in Python's own floats
+    # float32 like the firmware
     side = max(int(np.float32(max(box[2] - box[0], box[3] - box[1])) * np.float32(scale)), 16)
     x0, y0 = (box[0] + box[2]) // 2 - side // 2, (box[1] + box[3]) // 2 - side // 2
     a = [i * side // CLS_SIZE for i in range(CLS_SIZE + 1)]
@@ -109,30 +121,39 @@ class Pipeline:
     def __init__(self, det_path, cls_path, labels):
         self.det, self.cls, self.labels = EspdlModel(det_path), EspdlModel(cls_path), labels
 
-    def detect(self, cam):
-        """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
-        lb, (sx, sy, bx, by) = letterbox(cam)
+    def detect_all(self, cam):
+        """[([x0, y0, x1, y1], score)], best first, overlapping ones removed: esp-dl's ESPDetPostProcessor"""
+        lb, (sx, sy, bx, by) = letterbox(smooth(cam))
         self.raw = self.det.run_int(self.det.quantize(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None]))
         o = {k: v * 2.0 ** self.det.exp[k] for k, v in self.raw.items()}
-        best, box, top = -1.0, None, 0.0      # top: best score that was rejected
+        found, self.top = [], 0.0             # top: best score that was rejected
         for s in range(3):
             sc, bb, st = torch.sigmoid(o[f"score{s}"][0, 0]), o[f"box{s}"][0], 8 << s
-            y, x = divmod(int(sc.argmax()), sc.shape[1])
-            # esp-dl compares int8 scores, so the threshold is rounded to this output's step: 0.15 -> 0.148 or 0.182
-            e = self.det.exp[f"score{s}"]
-            thr = math.floor(math.log(DET_THR / (1 - DET_THR)) * 2.0 ** -e + 0.5)
-            if self.raw[f"score{s}"][0, 0, y, x] < thr:
-                top = max(top, float(sc[y, x]))
-            elif float(sc[y, x]) > best:
-                best = float(sc[y, x])
+            # esp-dl compares int8 scores, so the threshold is rounded to this output's step: 0.06 -> 0.047 or 0.060
+            thr = math.floor(math.log(DET_THR / (1 - DET_THR)) * 2.0 ** -self.det.exp[f"score{s}"] + 0.5)
+            ok = self.raw[f"score{s}"][0, 0] >= thr
+            self.top = max(self.top, float(torch.where(ok, 0.0, sc).max()))
+            for y, x in ok.nonzero().tolist():
                 cx, cy, b = x * st + st // 2, y * st + st // 2, bb[:, y, x].tolist()
-                box = [int((cx - b[0] * st - bx) * sx), int((cy - b[1] * st - by) * sy),
-                       int((cx + b[2] * st - bx) * sx), int((cy + b[3] * st - by) * sy)]
-        if box is None:
-            return None, top
+                found.append((float(sc[y, x]), [int((cx - b[0] * st - bx) * sx), int((cy - b[1] * st - by) * sy),
+                                                int((cx + b[2] * st - bx) * sx), int((cy + b[3] * st - by) * sy)]))
+        found.sort(key=lambda t: -t[0])       # stable, like the insertion on the board
+        kept, area = [], lambda q: (q[2] - q[0] + 1) * (q[3] - q[1] + 1)
+        for score, q in found:
+            for _, k in kept:
+                w, h = min(q[2], k[2]) - max(q[0], k[0]) + 1, min(q[3], k[3]) - max(q[1], k[1]) + 1
+                if w > 0 and h > 0 and w * h / (area(q) + area(k) - w * h) > NMS_IOU:
+                    break
+            else:
+                kept.append((score, q))
         h, w = cam.shape[:2]
-        return [min(max(box[0], 0), w - 1), min(max(box[1], 0), h - 1),
-                min(max(box[2], 0), w - 1), min(max(box[3], 0), h - 1)], best
+        return [([min(max(q[0], 0), w - 1), min(max(q[1], 0), h - 1), min(max(q[2], 0), w - 1), min(max(q[3], 0), h - 1)], score)
+                for score, q in kept[:10]]
+
+    def detect(self, cam):
+        """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
+        hands = self.detect_all(cam)
+        return hands[0] if hands else (None, self.top)
 
     def features(self, crop):
         """96x96 RGB 0..255 -> feature vector for the decision layers"""

@@ -4,7 +4,7 @@
 
 **Hand gestures recognised entirely on a small camera board. No PC, no cloud.**
 
-[![Version](https://img.shields.io/badge/version-1.0-6a4ce2)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2-6a4ce2)](CHANGELOG.md)
 ![Board](https://img.shields.io/badge/board-ESP32--S3-e7352c)
 ![Camera](https://img.shields.io/badge/camera-OV2640-257de0)
 ![Models](https://img.shields.io/badge/models-INT8-008a17)
@@ -71,47 +71,70 @@ flowchart LR
     A["📷 Camera<br/>320x240"] --> B["Find the hand<br/><i>Espressif detector</i>"]
     B --> C["Describe it<br/><i>our CNN, 128 numbers</i>"]
     C --> D{"Decide<br/><i>CNN or SVM</i>"}
-    D -- "stop, dislike, none" --> F(["Gesture"])
-    D -- "like, left, right" --> E["Second look<br/><i>Espressif gesture network<br/>+ our layer</i>"]
+    D -- "sure" --> F(["Gesture"])
+    D -- "unsure: like, left<br/>or right?" --> E["Second look<br/><i>Espressif gesture network<br/>+ our layer</i>"]
     E --> F
 ```
 
 - **Two separate deciders.** The CNN layer and the SVM are trained and used separately; you choose which one counts.
-- **Second look.** Our CNN is good at telling *whether* there is a gesture, but takes many pointing fingers for a thumb.
-  For like, left and right a second network looks as well and picks one of the three. It never adds a gesture.
-- **Three frames in a row** must agree before `GESTURE` is reported.
+- **Up to three hands per frame.** The detector's best guess is often a face or half a hand. If the first box shows no
+  gesture, the next ones get a chance.
+- **Second look.** When the CNN can hardly tell like, left and right apart, a second network, trained on our own photos,
+  picks one of the three. It never adds a gesture.
+- **Three of the last five frames** must agree before `GESTURE` is reported.
 - `indexleft` means **the person's own left**.
 
 ## 📊 Results
 
-<div align="center"><img src="docs/accuracy.svg" alt="Right answers per iteration in a room not used in training. Final version: 87% on hand crops, 74% on full camera frames" width="760"></div>
+### In the emulator, with a pretend camera
 
-On our own photos, each room scored by layers that never saw that room:
+The complete app on the emulated ESP32-S3, watching people it has never seen through a pretend OV2640 with sensor noise.
+Counted is the `GESTURE` line it prints. 100 gestures and 100 scenes without one per row:
+
+| | like | dislike | stop | left | right | **all** | false gestures |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Bright light | 17/20 | 20/20 | 20/20 | 17/20 | 17/20 | **91%** | 4 |
+| Indoor light | 18/20 | 20/20 | 20/20 | 17/20 | 13/20 | **88%** | 1 |
+| Bright, only the hand turned ¹ | 17/20 | 20/20 | 20/20 | 17/20 | 16/20 | **90%** | 5 |
+| Indoor, only the hand turned ¹ | 17/20 | 20/20 | 20/20 | 18/20 | 15/20 | **90%** | 4 |
+
+¹ The public photo set has nobody pointing sideways, so raised index fingers are turned: the whole photo in the first
+two rows, only the hand in the last two, which looks more like real pointing. The other pictures are the same.
+
+On the 100 gestures used while developing it: 85% and 81%, where version 1.1 had 56% and 56%.
+
+> [!NOTE]
+> **Never run on a physical board so far.** The noise levels are partly assumptions (see `tools/live_sim.py`), and the
+> emulator says nothing about speed.
+
+### On our own photos
+
+Version 1.0, each room scored by layers that never saw that room. **1.2 has not been scored on these photos yet:** its CNN
+learned from other people only.
 
 | | CNN | SVM |
 |---|:-:|:-:|
-| **All photos** (2,192) | **83.9%** | 81.8% |
-| Hand crops (1,642) | 87.1% | 85.0% |
-| **Full camera frames, start to finish** (550) | **74.4%** | 72.5% |
+| **Full camera frames, start to finish** (550): what the board sees | **74.4%** | 72.5% |
+| Hand crops (1,642): the hand already cut out | 87.1% | 85.0% |
+| Both together (2,192) | 83.9% | 81.8% |
 | False gesture, whole photos without a hand (601) | 1.3% | 1.3% |
 
 | Full frames, CNN | stop | dislike | like | left | right |
 |---|:-:|:-:|:-:|:-:|:-:|
 | Right | 97% | 78% | 70% | 64% | 62% |
 
-> [!NOTE]
-> **Expect about 74% on the board, not 84%:** most of the photos are ready-made hand crops, which are easier. The settings
-> were chosen on these same photos, and the shipped layers learned from both rooms, so a third room is needed for an
-> unbiased figure. **Everything ran in an emulator so far, never on a physical board.**
+<div align="center"><img src="docs/accuracy.svg" alt="Right answers per iteration in a room not used in training, up to version 1.0: 87% on hand crops, 74% on full camera frames" width="760"></div>
 
 | Version | What changed | New room: crops / full frames |
 |---|---|:-:|
-| **1.0** | CNN trained on 4,324 people, second look for like / left / right | **87% / 74%** |
-| 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ¹ |
-| 0.2 | First version entirely on the board | 30% / 7% ¹ |
+| **1.2** | Sees the whole pointing finger, tries up to three hands per frame, trained on camera-like pictures | not measured yet |
+| 1.1 | Smooths the picture before looking for the hand: finds hands in noisy, dim pictures | not measured yet |
+| 1.0 | CNN trained on 4,324 people, second look for like / left / right | 87% / 74% |
+| 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ² |
+| 0.2 | First version entirely on the board | 30% / 7% ² |
 | 0.1 | Landmark models in Python | – |
 
-¹ Full frames only where a hand was found.
+² Full frames only where a hand was found.
 
 The whole story, with the attempts that failed, is in **[docs/ITERATIONS.md](docs/ITERATIONS.md)**.
 
@@ -125,6 +148,7 @@ sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv 
 PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages (about 13 GB)
 build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
 build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/*.jpg as 320x240 camera frames
+build/simtools/venv/bin/python tools/live_sim.py DIR              # the whole app with a pretend OV2640
 ```
 
 <details>
@@ -137,6 +161,7 @@ build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/
 - QEMU is built from source with `tools/qemu-esp32s3.patch`, which fixes two instructions in the 20261109 release:
   `EE.LD.ACCX.IP` dropped the sign of negative values (the detector then sees a hand in every frame), and saturating
   additions stopped at -127 instead of -128.
+- `firmware/live_sim` is the unmodified `gesture_cam` app; only the four camera driver calls are replaced.
 - It says nothing about camera image quality, pins, speed or power.
 
 It can also run on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
@@ -154,11 +179,11 @@ img/source/train_val_<class>/*.jpg                  full camera frames
 
 ```powershell
 # 1. The CNN, on thousands of other people
-python tools/hagrid_crops.py hagrid-sample-30k-384p.zip
-python train.py --people data/hagrid.npz --save models/people_features.npz
+python tools/hagrid_wide.py hagrid-sample-30k-384p.zip
+python tools/train_wide.py
 python tools/make_headers.py
 
-# 2. What both networks see in our photos (delete data/own_features.npz after changing the CNN or the photos)
+# 2. What both networks see in our photos (delete the two .npz files in data/ first)
 python tools/adapt_layers.py --tight img --frames img/source --frames-mirrored
 python tools/train_on_espressif.py --tight img --frames img/source --frames-mirrored
 
@@ -174,6 +199,7 @@ Then compile and upload. More photos from new rooms, above all of pointing left 
 |---|---|
 | `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
+| `firmware/live_sim` | the whole app with a pretend camera, for the emulator |
 | `models` | the three INT8 networks |
 | `tools` | training, testing, emulator |
 | `release` | firmware ready to flash |

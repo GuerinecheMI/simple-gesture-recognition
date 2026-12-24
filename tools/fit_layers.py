@@ -16,6 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+from evaluate import LOOK_BELOW, feature_step
 from prepare_crops import LABELS, blocks
 from train_on_espressif import fit
 
@@ -56,7 +57,7 @@ def main():
     a = ap.parse_args()
     own, esp = (dict(np.load(Path(a.data) / n)) for n in ("own_features.npz", "espressif_features2.npz"))
     people = np.load(ROOT / "models/people_features.npz")
-    f, pf = own["f"].astype(np.float32) / 64, people["f"].astype(np.float32) / 64
+    f, pf = own["f"].astype(np.float32) * feature_step(), people["f"].astype(np.float32) * feature_step()
     x = esp["f"].reshape(len(esp["f"]), -1).astype(np.float32)
 
     def first(layer, rooms):
@@ -81,15 +82,19 @@ def main():
     empty = np.nonzero(own["kind"] == 2)[0]
     g = y != NONE
     for layer in ("CNN", "SVM"):
-        q = np.zeros(len(i), int)
+        q, lead = np.zeros(len(i), int), np.zeros(len(i))
         for r in (0, 1):
             W, b = first(layer, [1 - r])
-            q[room == r] = (f[i[room == r]] @ W.T + b).argmax(1)
+            s = f[i[room == r]] @ W.T + b
+            q[room == r] = s.argmax(1)
+            for c in THREE:
+                lead[(room == r) & (q == c)] = (s[:, [c]] - s[:, [k for k in THREE if k != c]]).min(1)[q[room == r] == c]
             if r == 0:
                 e = np.where(own["found"][empty], (f[empty] @ W.T + b).argmax(1), NONE)
         q[~found] = NONE
-        both = np.where(np.isin(q, THREE), pick, q)
-        for name, z in ((f"{layer} alone", q), (f"{layer} + second look", both)):
+        always, unsure = np.where(np.isin(q, THREE), pick, q), np.where(np.isin(q, THREE) & (lead < LOOK_BELOW[layer]), pick, q)
+        for name, z in ((f"{layer} alone", q), (f"{layer} + second look when unsure (as in the firmware)", unsure),
+                        (f"{layer} + second look always (version 1.0)", always)):
             print(f"\n{name}: right {(z == y)[g].sum()}/{g.sum()} = {(z == y)[g].mean():.1%}, wrong gesture "
                   f"{((z != y) & (z != NONE))[g].mean():.1%}")
             for r in (0, 1):
