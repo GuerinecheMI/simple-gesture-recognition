@@ -2,23 +2,11 @@
 pio_image.py - PlatformIO build step (see platformio.ini), nothing to run by hand.
 
 Writes .pio/build/<env>/firmware.merged.bin after every build: bootloader, partition table and app in one file, for
-offset 0. Wokwi and tools/simulate.py --pio start from it. sim_test also gets its pictures, which it reads from flash.
+offset 0. Wokwi and tools/simulate.py --pio start from it.
 """
-import gzip
 from pathlib import Path
 
 Import("env")      # noqa: F821  (provided by PlatformIO)
-
-FRAMES_ADDR = 0x400000      # as in sim_test.ino
-BUILD = Path(env.subst("$BUILD_DIR"))
-FIRMWARE = "$BUILD_DIR/firmware.bin"
-
-if env["PIOENV"] == "sim_test":
-    packed = Path(env.subst("$PROJECT_DIR")) / "firmware/sim_test/pictures.bin.gz"
-    BUILD.mkdir(parents=True, exist_ok=True)
-    (BUILD / "pictures.bin").write_bytes(gzip.decompress(packed.read_bytes()))
-    env.Append(FLASH_EXTRA_IMAGES=[(hex(FRAMES_ADDR), str(BUILD / "pictures.bin"))])     # "Upload" writes them too
-    env.Depends(FIRMWARE, str(packed))
 
 
 def merge(target, source, env):
@@ -34,4 +22,5 @@ def merge(target, source, env):
     print(f"{out.name}: " + ", ".join(f"{f.name} at {a:#x}" for a, f in sorted(parts)))
 
 
-env.AddPostAction(FIRMWARE, merge)
+# Must be loaded as a "post:" script: from a "pre:" one PlatformIO drops this whenever firmware.bin already exists
+env.AddPostAction("$BUILD_DIR/firmware.bin", merge)
