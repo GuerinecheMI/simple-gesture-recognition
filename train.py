@@ -48,6 +48,24 @@ class Backbone(nn.Module):
         return self.pool(self.features(x)).flatten(1)
 
 
+class LeanBackbone(nn.Module):
+    """Begins like Backbone. After that every 3x3 layer sits between two 1x1 layers with fewer channels, so that no layer
+    has more than 18 KB of weights: the ESP32-S3 reads weights again for every pixel, and they have to stay in its 32 KB
+    data cache. 17 instead of 193 ms on the board (tools/speed.py) for 18 instead of 25 million multiplications."""
+    LAYERS = ((3, 16, 3, 2), (16, 32, 3, 2), (32, 32, 3, 1), (32, 64, 3, 2), (64, 32, 1, 1), (32, 64, 3, 1),
+              (64, 32, 1, 1), (32, 64, 3, 2), (64, 128, 1, 1), (128, 32, 1, 1), (32, 64, 3, 1), (64, 128, 1, 1),
+              (128, 32, 1, 1), (32, 64, 3, 1), (64, 128, 1, 1))      # in, out, size, step
+
+    def __init__(self):
+        super().__init__()
+        self.features = nn.Sequential(*(m for i, o, k, s in self.LAYERS for m in
+                                        (nn.Conv2d(i, o, k, s, k // 2, bias=False), nn.BatchNorm2d(o), nn.ReLU())))
+        self.pool = nn.AdaptiveAvgPool2d(1)
+
+    def forward(self, x):
+        return self.pool(self.features(x)).flatten(1)
+
+
 def warp(x, scale, angle, shift, flip):
     co, si = torch.cos(angle) * scale, torch.sin(angle) * scale
     th = torch.stack([torch.stack([co * flip, -si, shift[:, 0]], 1),
@@ -145,8 +163,12 @@ def augment(x, y, pool=None):
     return finish(x), y
 
 
-def fit(x, y, ch, epochs, lr=2e-3, batch=32):
+def fit(x, y, ch, epochs, lr=2e-3, batch=32, start=None):
+    """start: file with a trained network to continue from"""
     net, head = Backbone(ch), nn.Linear(ch[-1], len(LABELS))
+    if start:
+        c = torch.load(start)
+        net.load_state_dict(c["net"]), head.load_state_dict(c["head"])
     drop = nn.Dropout(0.2)
     params = [*net.parameters(), *head.parameters()]
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=2e-2)
@@ -228,8 +250,7 @@ def report(name, scores, y):
     return cm
 
 
-def header(path, wc, bc, ws, bs, look=None):
-    """look: classes, W, b of the second look (tools/fit_layers.py); None keeps the one in the file"""
+def header(path, wc, bc, ws, bs):
     def arr(n, v):
         q = [f"{z:.7e}f" for z in np.ravel(v)]
         rows = ",\n".join(", ".join(q[i:i + 8]) for i in range(0, len(q), 8))
@@ -240,16 +261,6 @@ def header(path, wc, bc, ws, bs, look=None):
     s += "static const char *const LABELS[NUM_CLASSES] = {" + ", ".join(f'"{c}"' for c in LABELS) + "};\n"
     for n, w, b in (("CNN", wc, bc), ("SVM", ws, bs)):
         s += arr(f"{n}_W[NUM_CLASSES * NUM_FEATURES]", w) + arr(f"{n}_B[NUM_CLASSES]", b)
-    if look:
-        classes, w, b = look
-        s += (f"// Second look: score[c] = dot(W[c], int8 features of Espressif's gesture network) + B[c]\n"
-              f"#define LOOK_NUM_CLASSES {len(classes)}\n#define LOOK_EXPONENT -6\n"
-              f'#define LOOK_OUTPUT "/features/features.18/features.18.2/Relu_output_0"\n'
-              f"static const int LOOK_CLASSES[LOOK_NUM_CLASSES] = {{{', '.join(map(str, classes))}}};\n")
-        s += arr(f"LOOK_W[LOOK_NUM_CLASSES * {w.shape[1]}]", w) + arr("LOOK_B[LOOK_NUM_CLASSES]", b)
-    elif Path(path).exists() and "// Second look" in Path(path).read_text():
-        old = Path(path).read_text()
-        s += old[old.index("// Second look"):]
     Path(path).write_text(s, newline="\n")
 
 
@@ -311,6 +322,10 @@ def train_on_people(a):
 
 
 def export(net, x, idx, wc, bc, ws, bs, folder):
+    from hagrid_wide import WIDE_CANVAS
+    from pipeline import CROP_SCALE
+    if not folder and abs(CROP - CROP_SCALE / WIDE_CANVAS) > 1e-6:
+        sys.exit("not written: the firmware shows the CNN a wider crop than this network learned from. Use tools/train_wide.py")
     out = folder or ROOT / "models"
     out.mkdir(parents=True, exist_ok=True)
     quantize(net, wc.shape[1], clean(x[idx[torch.randperm(len(idx))[:256]]]), out)

@@ -1,0 +1,127 @@
+diff --git a/accel/tcg/tcg-accel-ops.c b/accel/tcg/tcg-accel-ops.c
+index 3c19e68..7cd8035 100644
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -88,10 +88,15 @@ static void tcg_cpu_reset_hold(CPUState *cpu)
+ }
+ 
+ /* mask must never be zero, except for A20 change call */
++int64_t qemu_plugin_woken[8];      /* when a sleeping vCPU got its interrupt, for plugins that keep the time */
++
+ void tcg_handle_interrupt(CPUState *cpu, int mask)
+ {
+     g_assert(bql_locked());
+ 
++    if (cpu->halted && !(cpu->interrupt_request & mask) && cpu->cpu_index < 8) {
++        qatomic_set(&qemu_plugin_woken[cpu->cpu_index], qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
++    }
+     cpu->interrupt_request |= mask;
+ 
+     /*
+diff --git a/include/qemu/qemu-plugin.h b/include/qemu/qemu-plugin.h
+index 0fba36a..b774910 100644
+--- a/include/qemu/qemu-plugin.h
++++ b/include/qemu/qemu-plugin.h
+@@ -728,6 +728,10 @@ const void *qemu_plugin_request_time_control(void);
+ QEMU_PLUGIN_API
+ void qemu_plugin_update_ns(const void *handle, int64_t time);
+ 
++/* virtual time at which a sleeping vCPU last got an interrupt; it may start running a little later in real time */
++QEMU_PLUGIN_API
++int64_t qemu_plugin_woken_ns(unsigned int vcpu_index);
++
+ typedef void
+ (*qemu_plugin_vcpu_syscall_cb_t)(qemu_plugin_id_t id, unsigned int vcpu_index,
+                                  int64_t num, uint64_t a1, uint64_t a2,
+diff --git a/plugins/api.c b/plugins/api.c
+index 24ea64e..b1e85f7 100644
+--- a/plugins/api.c
++++ b/plugins/api.c
+@@ -40,6 +40,7 @@
+ #include "qemu/plugin.h"
+ #include "qemu/log.h"
+ #include "qemu/timer.h"
++#include "sysemu/cpu-timers.h"
+ #include "tcg/tcg.h"
+ #include "exec/exec-all.h"
+ #include "exec/gdbstub.h"
+@@ -648,11 +649,19 @@ static bool has_control;
+ static Error *migration_blocker;
+ #endif
+ 
++extern int64_t qemu_plugin_woken[8];
++
++int64_t qemu_plugin_woken_ns(unsigned int vcpu_index)
++{
++    return vcpu_index < 8 ? qatomic_read(&qemu_plugin_woken[vcpu_index]) : 0;
++}
++
+ const void *qemu_plugin_request_time_control(void)
+ {
+     if (!has_control) {
+         has_control = true;
+ #ifdef CONFIG_SOFTMMU
++        cpus_set_virtual_clock(0);
+         error_setg(&migration_blocker,
+                    "TCG plugin time control does not support migration");
+         migrate_add_blocker(&migration_blocker, NULL);
+diff --git a/system/cpus.c b/system/cpus.c
+index 1c818ff..4720c4e 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -209,8 +209,14 @@ void cpu_exec_reset_hold(CPUState *cpu)
+     }
+ }
+ 
++static bool clock_is_set;            /* a plugin controls the time */
++static int64_t clock_set_to;
++
+ int64_t cpus_get_virtual_clock(void)
+ {
++    if (qatomic_read(&clock_is_set)) {
++        return qatomic_read_i64(&clock_set_to);
++    }
+     /*
+      * XXX
+      *
+@@ -237,6 +243,9 @@ void cpus_set_virtual_clock(int64_t new_time)
+ {
+     if (cpus_accel && cpus_accel->set_virtual_clock) {
+         cpus_accel->set_virtual_clock(new_time);
++    } else {
++        qatomic_set_i64(&clock_set_to, new_time);
++        qatomic_set(&clock_is_set, true);
+     }
+ }
+ 
+@@ -458,6 +467,15 @@ void qemu_wait_io_event(CPUState *cpu)
+         if (!slept) {
+             slept = true;
+             qemu_plugin_vcpu_idle_cb(cpu);
++            if (!cpu_thread_is_idle(cpu)) {        /* the callback queued work: do not wait for a signal that is gone */
++                static unsigned turns;
++                if (++turns % 8 == 0) {            /* and let the other threads in */
++                    bql_unlock();
++                    g_usleep(1);
++                    bql_lock();
++                }
++                break;
++            }
+         }
+         qemu_cond_wait(cpu->halt_cond, &bql);
+     }
+diff --git a/util/qemu-timer.c b/util/qemu-timer.c
+index ffe9a3c..f7a69f0 100644
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -697,6 +697,10 @@ int64_t qemu_clock_advance_virtual_time(int64_t dest)
+         deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
+                                               QEMU_TIMER_ATTR_ALL);
+     }
++    if (clock < dest) {          /* no timer is waiting: the clock still moves */
++        qemu_virtual_clock_set_ns(dest);
++        clock = dest;
++    }
+     qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
+ 
+     return clock;

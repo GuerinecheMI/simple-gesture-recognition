@@ -4,21 +4,20 @@
 
 | Tested | Method |
 |---|---|
-| Firmware calculates the same as the Python reference | Emulator (QEMU) |
-| Two cores give the same answers as one | Emulator |
-| No memory loss, no crash, clean stop without a camera | Emulator |
-| Recognition with a camera-like picture | Python reference, confirmed on a subset in the emulator |
-| Speed, reaction time, wrong gestures of the three modes | Calculation with assumed durations |
+| Firmware calculates the same as the Python reference | Emulator, `tools/simulate.py` |
+| No memory loss, no crash, clean stop without a camera | Emulator, `tools/simulate.py` |
+| Complete application with an imitated camera | Emulator, `tools/live_sim.py` |
+| Speed | Emulator with the timing model, `tools/chip_speed.py` |
 
 | Not tested |
 |---|
 | Any physical board, including flashing |
-| Real camera pictures, camera code, wiring, power consumption |
-| Real speed: emulator times say nothing about the board |
+| Real camera pictures, wiring, power consumption |
+| Versions 1.1 to 1.3 on the project's own photos |
 | Wokwi |
 | PlatformIO on Windows; the builds were made on Linux |
 
-## Emulator test
+## Comparison with the reference
 
 `tools/simulate.py` builds `sim_test` and `gesture_cam`, runs them in Espressif's QEMU and compares each intermediate result
 with `tools/pipeline.py`, using the same frame bytes. Networks, crops and features must match exactly; scores and decisions
@@ -35,116 +34,84 @@ must match within rounding.
 QEMU is built from source with `tools/qemu-esp32s3.patch`. The 20261109 release handled two instructions incorrectly:
 `EE.LD.ACCX.IP` lost the sign of negative values, and saturating additions stopped at -127 instead of -128.
 
-### Result
+### Result after the merge with version 1.3
 
-Final run of the unreleased version, PlatformIO build: **23 of 23 checks passed.** The arduino-cli build passed the same
-checks without the long memory test (21 of 21).
+PlatformIO build: **15 of 15 checks passed.** The arduino-cli build passed the same checks without the long memory test (13 of 13).
 
 | Check | Passed |
 |---|--:|
-| Run completed without a crash | 3 of 3 |
-| Self-test | 3 of 3 |
-| Frame bytes; detector network; detector result | 59 of 59 each |
-| Crop; CNN features; CNN decision; SVM decision | 141 of 141 each |
-| Second look: crop, network output, choice and scores | 141 of 141 each |
-| Final answer | 141 of 141 |
-| Threshold case | 1 of 1 |
+| Run completed without a crash; self-test | 2 of 2 each |
+| Frame bytes; detector network; detector result | 52 of 52 each |
+| Whole frame, first hand with a gesture | 52 of 52 |
+| Every hand found | 46 of 46 |
+| Crop; CNN features; CNN decision; SVM decision | 138 of 138 each |
 | Free memory constant over 108 frames; same results on every pass | 1 of 1 each |
-| Live test: every frame returned once | 5 of 5 |
-| Live test: one core answers every frame | 1 of 1 |
-| Live test: two cores give the same answer as one | 160 of 160 |
-| Live test: expected gestures; same gestures in all modes | 1 of 1; 4 of 4 |
-| Live test: free memory equal after a second run | 2 of 2 |
+| Threshold case | 1 of 1 |
 | `gesture_cam` stops cleanly without a camera | 1 of 1 |
 
-The live test plays 80 moving frames: a hand enters, changes its gesture several times and leaves. The number of hand
-searches in `REALTIME` varies between runs, because it depends on the load of the computer.
+`ERR camera init 0x106` is the expected result for `gesture_cam` in this test, because the emulator has no camera.
 
-`ERR camera init 0x106` is the expected result for `gesture_cam`, because the emulator has no camera.
-
-### Build sizes
+### Build sizes, version 1.3
 
 | | PlatformIO | arduino-cli |
 |---|--:|--:|
-| `gesture_cam` | 3,475,808 bytes | 3,479,856 bytes |
-| `sim_test` | 3,369,840 bytes | 3,373,680 bytes |
+| `gesture_cam` | 1,928,928 bytes | 1,931,472 bytes |
+| `sim_test` | 1,820,752 bytes | 1,823,296 bytes |
 
 The cause of the difference of about 0.1% was not determined.
 
-## Photos of unseen people
+## Complete application with an imitated camera
 
-240 photos from the public [HaGRID sample](https://huggingface.co/datasets/cj-mills/hagrid-sample-30k-384p), 40 per class,
-were used for the next two sections. They show people the CNN was not trained on; the final layers may have seen some of them.
-The photos are not included in the repository.
+`tools/live_sim.py` runs the unchanged application; only the four functions of the camera driver are replaced. They deliver photos
+with sensor noise, a colour cast, darker corners and slight movement. The `GESTURE` lines are counted. The results of version 1.3
+are listed in the [README](../README.md#recognition-in-the-emulator).
 
-HaGRID has no pointing gestures. The left and right pictures are upright photos turned on their side, which is less natural
-and harder than real pointing.
+Of the noise levels, only the one for bright light is based on the OV2640 datasheet figure of 40 dB. All others are assumptions.
 
-### Camera-like pictures
+After the merge, this test was repeated only as a functional check with six photos; the application ran without a crash. The firmware
+is identical to version 1.3, so the published results continue to apply.
 
-`tools/camera_look.py` imitates the picture of an OV2640: slight blur, sensor noise, darker corners, lower contrast and
-saturation, and a colour cast. **All values are assumptions**, except the picture size and pixel format. The noise figures
-(40 dB and 50 dB) come from a web search and were not checked against the datasheet.
+## Speed
+
+QEMU does not run at the speed of the chip by itself. `tools/timing` counts the cost of every instruction and of every access to slow
+memory and sets the clock accordingly. For seven networks measured by Espressif on real chips, with one and with two cores, the
+result is within 4%. Camera transfers and interrupts of other drivers are not modelled.
+
+`tools/live_sim.py DIR --chip-speed` reports the speed of the application: 8.7 frames per second on average and 5.5 for the slowest
+frame. Time values printed without `--chip-speed` have no relation to the real speed.
+
+## Camera look
+
+`tools/camera_look.py` provides a second, independent imitation for single pictures. **All values are assumptions**, except the picture
+size and pixel format. The noise figures (40 dB and 50 dB) come from a web search and were not checked against the datasheet.
 
 <div align="center"><img src="camera_look.png" alt="Six hands, clean and with the greenish, warm and dim camera look" width="760"></div>
 
-Correct answers of 40, CNN / SVM:
+Result of version 1.3 for the six pictures shown, five gestures and one hand without a gesture:
 
-| | like | dislike | stop | left | right | none | Hand found, of 240 |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| Clean | 33 / 33 | 33 / 33 | 33 / 33 | 19 / 20 | 8 / 8 | 36 / 36 | 214 |
-| Greenish | 29 / 28 | 30 / 30 | 31 / 29 | 7 / 5 | 3 / 3 | 34 / 35 | 185 |
-| Warm | 30 / 30 | 32 / 32 | 31 / 31 | 14 / 14 | 3 / 3 | 30 / 34 | 200 |
-| Dim light | 23 / 23 | 23 / 23 | 28 / 27 | 4 / 4 | 1 / 1 | 36 / 38 | 135 |
+| | Correct gestures | False gestures |
+|---|:-:|:-:|
+| Clean, greenish, warm | 5 of 5 each | 0 of 1 each |
+| Dim light | 3 of 5 | 0 of 1 |
 
-Dim light has the largest effect, because the detector finds fewer hands. In the emulator, 24 of these photos in all four
-versions (96 frames) gave exactly the same results as the Python reference.
-
-### Speed and reaction time
-
-`tools/live_model.py` turns each photo into a short film, in which the hand enters, moves slightly and leaves, and replays
-the scheduling of the three modes.
-
-| Duration used | Value | Origin |
-|---|--:|---|
-| Hand detector | 129 ms | Published by Espressif (7.6 + 120.1 + 0.9) |
-| Second look | 74 ms | Published by Espressif (4.2 + 69.2 + 0.5) |
-| Crop and CNN | 55 ms | Assumed |
-| Widening the frame | 8 ms | Assumed |
-| Camera, per frame | 80 ms | Derived from the driver settings |
-
-Slowdown from both cores sharing the memory is not included. The hand detector would have to take about 45% longer before
-the rate fell below 5 answers per second.
-
-| Mode | Answers per second ¹ | Correct gesture, of 200 | Also a wrong gesture | Reaction: median / 90% | Wrong gesture in 40 films without one |
-|---|:-:|:-:|:-:|:-:|:-:|
-| `ONE_CORE` | 5.7 | 124 | 10 | 0.68 / 0.88 s | 5 |
-| `TWO_CORES` | 7.2 | 134 | 16 | 0.49 / 0.97 s | 6 |
-| `TWO_CORES`, `STABLE_FRAMES 4` | 7.2 | 125 | 8 | 0.62 / 1.11 s | 4 |
-| `REALTIME` | 12.5 | 145 | 33 | 0.61 / 1.23 s | 7 |
-
-¹ Average over the films, which include frames without a hand. For like, left and right, `ONE_CORE` reaches about 3.8.
-
-The first run on a board should be compared with these values by means of its `SPEED` and `REACTION` messages.
+Six pictures of one hand are not a measurement of accuracy. They confirm that dim light remains the most difficult condition.
 
 ## Wokwi
 
 `wokwi.toml` and `diagram.json` start the PlatformIO build of `sim_test`. The pictures are part of the image
-`firmware.merged.bin`, which `tools/pio_image.py` writes after every build. **Wokwi itself has not been tried.** The same
-image format runs in QEMU.
+`firmware.merged.bin`, which `tools/pio_image.py` writes after every build. **Wokwi itself has not been tried.**
 
 1. Install the *Wokwi Simulator* extension and request a licence with *Wokwi: Request a New License*.
 2. Build the environment `sim_test` in PlatformIO.
 3. Run *Wokwi: Start Simulator*.
 
-Each picture with a hand produces a line that ends with the answers of the CNN and the SVM:
+Each picture produces a line with the answer of the CNN and the answer of the SVM, each followed by the hand box:
 
 ```
-SIM DET_LOOK 0 ... like like
+SIM READ 0 like ... like ...
 ```
 
-The pictures 0 to 5 show like, dislike, stop, indexleft, indexright and none. They were selected because they are recognised
-and say nothing about accuracy.
+The pictures 0 to 5 show like, dislike, stop, indexleft, indexright and none.
 
 The networks use special ESP32-S3 instructions. Wokwi [has added some of them](https://github.com/wokwi/wokwi-features/issues/988);
 whether all required ones are supported is unknown. An `IllegalInstruction` error would indicate a missing one.

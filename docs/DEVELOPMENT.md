@@ -1,15 +1,16 @@
 # Development record
 
 This document records the development of the project in chronological order, including approaches that were rejected and
-mistakes that were made. Part 1 covers recognition up to version 1.0. Part 2 covers the subsequent work on PlatformIO,
-simulation, camera-like pictures and speed.
+mistakes that were made. Part 1 covers recognition up to version 1.0, part 2 the versions 1.1 to 1.3, and part 3 the work on
+PlatformIO, Wokwi, camera-like pictures and a two-core design. Parts 2 and 3 were developed in parallel and then merged.
 
 | Date | Milestone |
 |---|---|
 | 2 November 2026 | Project structure and landmark-based models in Python (version 0.1) |
 | 22 December 2026 | First version running entirely on the ESP32-S3 (0.2) |
 | 23 December 2026 | Emulator, training on 4,324 people, second look; versions 0.3 and 1.0 |
-| 24 December 2026 | PlatformIO, Wokwi files, camera look, two processor cores (unreleased) |
+| 24 December 2026 | Versions 1.1, 1.2 and 1.3: imitated camera, small CNN, emulator at chip speed |
+| 24 December 2026 | PlatformIO, Wokwi files, camera look, two-core design; merged with version 1.3 |
 
 # Part 1: Recognition, up to version 1.0
 
@@ -38,9 +39,14 @@ figures use the integer arithmetic of the chip.
 | 6 | Project CNN trained on 4,324 other people | 60% | 50% | 0.2% of photos | Almost no false gestures, pointing fails |
 | 7 | As 6, with the project's photos in the last layers | 87% | 62% | 1.3% of photos | Good on crops, pointing weak on full frames |
 | 8 | **As 7, with a second look for like, left and right** | **87%** | **74%** | 1.3% of photos | **Released as version 1.0** |
+| 9 | As 8, with a wider crop around the hand | 77% ³ | 75% | 1.0% of photos | Rejected at this point |
+| 10 | As 8, picture smoothed before the hand is searched | not measured | not measured | not measured | Released as version 1.1 |
+| 11 | Wider crop, up to three hands per frame, training on camera-like pictures | not measured | not measured | not measured | Released as version 1.2 |
+| 12 | As 11, with a small CNN and a faster detector | not measured | not measured | not measured | **Released as version 1.3** |
 
 ¹ Counts only photos in which the detector found a hand. From iteration 3 on, a missed hand counts as wrong.<br>
-² Three gestures only, therefore not comparable with the other rows and not shown in the chart.
+² Three gestures only, therefore not comparable with the other rows and not shown in the chart.<br>
+³ The project's crops end just around the hand, so the wider crop shows black there. Only the full frames are a fair test.
 
 False gestures: "crops" are cuttings without a gesture that bypass the detector; "photos" are whole pictures without a hand, as
 the board would see them. The two figures cannot be compared with each other.
@@ -113,9 +119,76 @@ remained free. The firmware was also given 130 public photos at 320x240, showing
 The left and right photos are upright ones turned on their side, bodies included, which is harder and less natural than real
 pointing. The 30 "none" photos all show other hand signs, the most difficult case for false gestures.
 
-# Part 2: PlatformIO, simulation and speed
+# Part 2: Versions 1.1 to 1.3
 
-This work followed version 1.0 on the branch `platformio`. The networks and `pipeline.h` were not changed.
+## Iteration 9: a wider crop
+
+On public photos the detector cut off the pointing finger in 97 of 126 cases. A CNN with a wider crop recognised 80% of the
+pointing there instead of 57%. On the project's own full frames it reached only 8% for left and 58% for right by itself, and 75%
+overall with the second look, one point more than before. Third-party photos had again been misleading.
+
+## Iteration 10: observation through a camera
+
+The unchanged application was given an imitated OV2640 in the emulator. With noise added it recognised almost nothing. Tested
+individually, colours, contrast, softness, dark corners and the INT8 conversion made hardly any difference; noise did:
+
+| 60 hands, noise of 8 grey levels | Hands found |
+|---|:-:|
+| No noise | 57 |
+| Version 1.0: the picture is reduced by selecting single pixels, which preserves the noise | 28 |
+| Reduced by averaging | 48 |
+| **Smoothed first, then reduced as before (version 1.1)** | **56** |
+
+According to the datasheet figure of 40 dB, noise amounts to about 2.5 grey levels in good light; 8 represents poor light.
+
+## Iteration 11: correcting what the imitated camera revealed
+
+Version 1.1 reported 56 of 100 gestures of strangers: every palm and three quarters of the thumbs, but only 12 of 40 for left
+and 1 of 40 for right.
+
+| Cause | Correction |
+|---|---|
+| A quarter of the pointing hands scored just below the detector's limit | Limit lowered from 0.15 to 0.06; the CNN rejects the additional boxes |
+| The best box was a face or part of a hand | If it shows no gesture, the second and third box are examined |
+| The finger was outside the crop | Crop of 1.8 instead of 1.4 times the box, with a CNN trained for it |
+| The second look mistook strangers' fingers for thumbs | It decided only when the CNN was unsure |
+| One lost frame restarted the count | The last box is kept for one frame; 3 of 5 frames instead of 3 in a row |
+
+For the same 100 gestures the result rose from 56% to 85% in bright light and from 56% to 81% indoors. As these pictures had been
+used for tuning, the final test used 100 gestures of other people: 91% and 88%, and 90% each when only the hand was turned.
+
+**Rejected:** turning the picture by 90 degrees before searching for the hand found 95% instead of 69% of the left-pointing hands.
+The test photos are upright photos turned on their side, so this merely reversed the preparation of the test. With the person
+upright the gain was 66% instead of 60%.
+
+## Iteration 12: speed
+
+QEMU does not run at the speed of the chip. It was therefore extended by a timing model: one clock per instruction, plus the time
+of every memory access that misses the cache, on a bus shared by both cores. Two parameters were fitted to eight times measured by
+Espressif on real chips; the results agree within 4%.
+
+Version 1.2 proved to need 500 to 700 ms per frame, far more than previously assumed:
+
+| Step | Version 1.2 | Version 1.3 | Method |
+|---|--:|--:|---|
+| Smooth and reduce the picture | 94 ms | 22 ms | One step instead of two, three colours in one number |
+| Hand detector | 190 ms | 71 ms | 224x160 without grey bars, intermediate results in fast memory, both cores |
+| Crop, per hand | 17 ms | 12 ms | Fewer operations per pixel |
+| CNN, per hand | 193 ms | 14 ms | Every layer now fits into the data cache |
+| Second look, if unsure | 248 ms | none | Removed |
+
+The last layer of the old CNN had 147 KB of weights, while the data cache holds 32 KB, so all weights were reloaded from slow
+memory for every position. The new CNN learned from the old one.
+
+**Result** on people not used for training: 8.7 frames per second, slowest frame 183 ms. 88% of the gestures in bright light and 87%
+indoors, where version 1.2 had 91% and 88%. False gestures: 11 in 200 scenes, where version 1.2 had 5.
+
+The simulation also revealed that the networks displaced each other from fast memory depending on the loading order, and that
+two camera buffers forced the camera to pause.
+
+# Part 3: PlatformIO, Wokwi, camera look and two-core design
+
+This work started from version 1.0 and was carried out in parallel with part 2.
 
 ## 1. PlatformIO build
 
@@ -135,83 +208,75 @@ PlatformIO extension.
   repository and are identical.
 - `tools/simulate.py --pio` applies the complete emulator test to the PlatformIO build.
 
-**Result.** At this stage both sketches built and all 17 checks passed. The bootloader and the partition table of `sim_test`
-were identical to those of the Arduino build.
-
 ## 2. Wokwi
 
 Wokwi requires a single image when a project has its own partition table. `tools/pio_image.py` therefore writes
 `firmware.merged.bin` after every build. For `sim_test`, `tools/pio_pictures.py` adds six pictures at the flash address from
-which the test firmware reads them. These six pictures were all recognised correctly in QEMU. Wokwi itself could not be run.
+which the test firmware reads them. Wokwi itself could not be run.
 
-The six pictures are a selection. No sideways pointing hand was available, so an upright one was turned. Of eight combinations of
-size and direction, only three were recognised correctly.
+The sheet of test hands contains no sideways pointing hand, so an upright one is turned. The networks of version 1.0 recognised it in
+only 3 of 8 combinations of size and direction; version 1.3 recognises all 8.
 
 ## 3. Camera-like pictures
 
-**Objective.** Determine how recognition reacts to pictures resembling those of an OV2640.
+`tools/camera_look.py` adds blur, noise, darker corners, lower contrast and saturation, and a greenish, warm or dim appearance. The
+values are assumed. With the networks of **version 1.0**, 240 public photos gave the following correct answers of 40 (CNN):
 
-**Implementation.** `tools/camera_look.py` adds blur, noise, darker corners, lower contrast and saturation, and a greenish, warm
-or dim appearance. The values are assumed. 240 public photos of people the CNN was not trained on were evaluated.
+| | like | dislike | stop | left | right | none | Hand found, of 240 |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Clean | 33 | 33 | 33 | 19 | 8 | 36 | 214 |
+| Greenish | 29 | 30 | 31 | 7 | 3 | 34 | 185 |
+| Warm | 30 | 32 | 31 | 14 | 3 | 30 | 200 |
+| Dim light | 23 | 23 | 28 | 4 | 1 | 36 | 135 |
 
-**Result.** Moderate losses under greenish and warm light, considerable losses in dim light: correct answers for like and dislike
-fell from 33 to 23 of 40. The main cause is the hand detector, which found a hand in 135 instead of 214 of the 240 pictures. The
-complete table is in [TESTING.md](TESTING.md#camera-like-pictures).
+The loss in dim light was caused mainly by the hand detector. This agrees with the independent finding of iteration 10, which was
+addressed in version 1.1. The table has not been repeated with version 1.3.
 
-## 4. Speed
+## 4. Two-core design (superseded)
 
-**Objective.** At least 5 answers per second, with a reaction as immediate as possible.
+**Objective.** At least 5 answers per second.
 
-**Analysis.** Espressif's published times are 129 ms for the hand detector and 74 ms for the gesture network. Version 1.0 executes
-all steps in sequence and therefore reaches only about 4 answers per second for like, left and right (estimated).
+**Implementation.** The hand detector ran on one core while the other core evaluated the previous frame (`live.h`). In the emulator the
+answers were identical to those of one core in 160 of 160 frames. A second variant, which evaluated every camera frame with the most
+recent hand box, was also implemented and tested.
 
-**Implementation.** `live.h` distributes the work over both processor cores. Two variants were developed:
+**Incorrect estimate.** The design was reported to reach about 7 answers per second. This figure was wrong. It used Espressif's
+newest published times (129 ms and 74 ms), which belong to a newer library than the one available for Arduino, and assumed 55 ms for
+crop and CNN. The timing model of iteration 12 shows 190 ms for the detector, 210 ms for crop and CNN and 248 ms for the second look.
+From these values the design would have reached only about 2 answers per second for like, left and right. All reaction times and
+comparisons of the variants derived from the estimate are invalid and are therefore not listed.
 
-| Variant | Principle | Outcome |
-|---|---|---|
-| `TWO_CORES` | The detector works on the next frame while the previous one is evaluated | **Adopted.** About 7 answers per second; answers identical to one core |
-| `REALTIME` | Evaluates every camera frame with the most recent hand box | Not adopted as default. About 12 answers per second, but twice as many wrong gestures and no faster reaction |
-
-The expectation that more answers per second would feel faster was not confirmed. The hand box of the `REALTIME` variant lags behind
-the hand, which causes additional errors. The variant remains available for experiments.
-
-Compared with version 1.0, `TWO_CORES` is estimated to react in 0.49 instead of 0.68 seconds. Because three matching frames now take
-less time, wrong gestures rose from 10 to 16 in 200 films. `STABLE_FRAMES 4` reduces them to 8.
-
-The firmware now prints the measured speed and reaction time, so that the first run on a board will replace these estimates.
+**Outcome.** Version 1.3 achieves the objective by means of smaller calculations and already uses both cores within the hand detector. The
+two-core design was removed during the merge. It remains available in commit `3f689b9`.
 
 ## 5. Problems encountered
 
 | Problem | Cause | Resolution |
 |---|---|---|
 | The emulator ran an outdated firmware after a change | The combined image was written only by the first build: PlatformIO ignores a follow-up step registered by an early script if the target file already exists | The step is now registered after the build is defined; `simulate.py` rejects an outdated image. Verified by changing a sketch, rebuilding and reverting |
-| A new check passed although no results were available | It compared two empty lists | The check now requires results |
-| 8 bytes less free memory after a second run | The detector retains its last result, and the runs ended on different frames | Every run ends with the same picture; the values are then equal |
-| `sim_test` did not build with arduino-cli | Arduino places function declarations before type definitions | The type was moved to the beginning of the sketch |
-| A trial with a 20 MHz camera clock gave meaningless values | The trial also doubled the speed of the hand | The values were discarded and are not reported |
+| A new check passed although no results were available | It compared two empty lists | Corrected; the check was later removed together with the two-core design |
+| The speed estimate was too optimistic | Published times of a different library version | See section 4. Speeds are now taken only from the calibrated emulator |
 
-The first problem was contained in the initial PlatformIO commit (`bc70f4d`) and corrected in `e0a964f`. Results obtained before the
-correction came from first builds and are not affected.
+The first problem was contained in the initial PlatformIO commit (`bc70f4d`) and corrected in `e0a964f`.
 
-## 6. Changes to existing files
+## 6. Merge with version 1.3
 
-| File | Change |
+The branches `platformio` and `main` had diverged from version 1.0. The merge was resolved as follows:
+
+| Area | Decision |
 |---|---|
-| `firmware/gesture_cam/gesture_cam.ino` | Uses `live.h`; four camera buffers instead of two; measures the camera rate at start-up; prints `SPEED` and `REACTION`; serial output is buffered |
-| `firmware/sim_test/sim_test.ino` | Live test with moving frames in all three modes |
-| `tools/simulate.py` | Options `--pio` and `--camera-look`; live test; protection against outdated images |
-| `.gitignore`, `CHANGELOG.md`, `firmware/sim_test/SOURCES.md` | Extended |
-| `README.md` | Rewritten |
-| `docs/ITERATIONS.md` | Renamed to `docs/DEVELOPMENT.md` and extended by part 2 |
+| Firmware, networks, release file, single-file sketch | Version 1.3, unchanged |
+| PlatformIO, Wokwi, camera look | Taken from `platformio` and adapted to version 1.3 |
+| Two-core design and its model calculation | Removed, see section 4 |
+| `tools/simulate.py` | Version 1.3, extended by `--pio` and `--camera-look` |
+| Documentation | Rewritten; `docs/ITERATIONS.md` is now part of this document |
 
-New files are listed in [REPOSITORY.md](REPOSITORY.md). `release/gesture_cam.bin` was not changed and still contains version 1.0.
+The complete emulator test was repeated on the merged version, see [TESTING.md](TESTING.md).
 
 # Open points
 
-1. **Physical board.** Camera quality, wiring, speed and power consumption cannot be emulated. This is the most important next step.
-2. **Left and right** are the weakest gestures: 64% and 62% on full frames.
-3. **The hand detector** misses 9% of the hands in the project's photos, and more in dim light. This limits the achievable accuracy.
-4. **A third room.** The caution settings were chosen on the photos on which they are scored. Only photos from a new room, never
-   used for training, allow an unbiased test.
+1. **Physical board.** Camera quality, wiring and power consumption cannot be emulated. This is the most important next step.
+2. **The project's own photos.** Versions 1.1 to 1.3 have not been measured on them. The wider crop gained nothing there in iteration 9.
+3. **Left and right** remain the weakest gestures.
+4. **A third room.** Only photos from a new room, never used for training, allow an unbiased test.
 5. **Wokwi** and **PlatformIO on Windows** have not been tried.
-6. **Release file.** `release/gesture_cam.bin` should be rebuilt once the new version has run on a board.

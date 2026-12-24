@@ -29,16 +29,16 @@ rm -rf arduino/staging
 [ -d user/libraries/espdlx ] ||
   git clone -q --depth 1 -b "$ESPDLX" https://github.com/salernosimone/arduino-espdlx user/libraries/espdlx
 
-# QEMU from source, because the release needs qemu-esp32s3.patch
+# QEMU from source, because the release needs qemu-esp32s3.patch, and timing/qemu-timing.patch for --chip-speed
 if [ ! -x bin/qemu-system-xtensa ]; then
   rm -rf qemu-src
   git clone -q --depth 1 -b "$QEMU" https://github.com/espressif/qemu qemu-src
   cd qemu-src
-  git apply "$HERE/qemu-esp32s3.patch"
+  git apply "$HERE/qemu-esp32s3.patch" "$HERE/timing/qemu-timing.patch"
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/qemu/.insteadOf
   export GIT_CONFIG_VALUE_0=https://gitlab.com/qemu-project/
   ./configure --target-list=xtensa-softmmu --without-default-features --enable-tcg --enable-gcrypt \
-    --enable-slirp --enable-pixman --disable-werror > "$T/qemu.log" 2>&1 || { tail -20 "$T/qemu.log"; exit 1; }
+    --enable-slirp --enable-pixman --enable-plugins --disable-werror > "$T/qemu.log" 2>&1 || { tail -20 "$T/qemu.log"; exit 1; }
   ninja -C build qemu-system-xtensa >> "$T/qemu.log" 2>&1 || { tail -20 "$T/qemu.log"; exit 1; }
   ln -sf ../qemu-src/build/qemu-system-xtensa "$T/bin/qemu-system-xtensa"
   cd "$T"

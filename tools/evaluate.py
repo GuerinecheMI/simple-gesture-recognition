@@ -26,15 +26,10 @@ def weights():
     return labels, {k: (a[k + "_W"].reshape(len(labels), -1), a[k + "_B"]) for k in ("CNN", "SVM")}
 
 
-def second_look():
-    """the second look with the weights compiled into the firmware"""
-    from pipeline import SecondLook
-    s = (ROOT / "firmware/gesture_cam/decision_weights.h").read_text()
-    a = {n: np.array([float(v.strip().rstrip("f")) for v in b.split(",")])
-         for n, b in re.findall(r"float (LOOK_\w+)\[[^\]]*\] = \{([^}]*)\}", s)}
-    classes = [int(v) for v in re.search(r"LOOK_CLASSES\[[^\]]*\] = \{([^}]*)\}", s)[1].split(",")]
-    return SecondLook(ROOT / "models/mobilenetv2_0_5_128_128_gesture.espdl", classes,
-                      a["LOOK_W"].reshape(len(classes), -1), a["LOOK_B"])
+def feature_step():
+    """what 1 in the CNN's int8 output stands for"""
+    from espdl_sim import EspdlModel
+    return 2.0 ** EspdlModel(ROOT / "models/gesture_cnn.espdl").exp["features"]
 
 
 def decide(layer, w, b, f, none):
@@ -47,29 +42,32 @@ def decide(layer, w, b, f, none):
     return none if p < CNN_MIN_PROB else c, p
 
 
+def read(p, dec, cam, layer, none, hands=None):
+    """one frame, start to finish, as GestureReader in pipeline.h -> class, box (None: no hand)"""
+    from pipeline import MAX_HANDS, square_crop
+    first = None
+    for box, _ in (p.detect_all(cam) if hands is None else hands)[:MAX_HANDS]:
+        c = decide(layer, *dec[layer], p.features(square_crop(cam, box)), none)[0]
+        if c != none:
+            return c, box
+        first = first or box
+    return none, first
+
+
 def work(job):
     import torch
-    from pipeline import Pipeline, imread_rgb, square_crop, to_camera
+    from pipeline import Pipeline, imread_rgb, to_camera
     torch.set_num_threads(1)
     files, mirrored = job
     labels, dec = weights()
-    look = second_look()
     none = labels.index("none")
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
     out = []
     for path, y in files:
         im = imread_rgb(path)
         cam = to_camera(im[:, ::-1] if mirrored else im)
-        box, _ = p.detect(cam)
-        if box is None:
-            out.append((y, none, none, 0))
-            continue
-        f = p.features(square_crop(cam, box))
-        q = [decide(k, *dec[k], f, none)[0] for k in ("CNN", "SVM")]
-        if set(q) & set(look.classes):
-            picked = look.pick(look.features(cam, box)[1])[0]
-            q = [picked if c in look.classes else c for c in q]
-        out.append((y, *q, 1))
+        hands = p.detect_all(cam)
+        out.append((y, *(read(p, dec, cam, k, none, hands)[0] for k in ("CNN", "SVM")), int(bool(hands))))
     return out
 
 

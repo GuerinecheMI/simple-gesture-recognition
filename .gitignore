@@ -17,4 +17,5 @@ models/*.info
 models/*.json
 !models/labels.json
 !models/people_features.npz
+!models/people_features_wide.npz
 .pio/

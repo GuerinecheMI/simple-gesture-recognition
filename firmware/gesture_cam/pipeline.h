@@ -1,62 +1,162 @@
-// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM) -> like / left / right: second look
+// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM)
 // tools/pipeline.py is the PC copy of this file: keep the constants in step.
 #pragma once
+#pragma GCC optimize("O2")   // Arduino builds for size; this file is where the time goes
 #include <espdlx.h>
 #include <math.h>
 #include <string.h>
+#include <esp_memory_utils.h>
+#include <algorithm>
+#include <vector>
 
-#include "dl_detect_espdet_postprocessor.hpp"
 #include "decision_weights.h"
 
-#define DET_SCORE_THR 0.15f   // lower = finds more hands, more false boxes
-#define CROP_SCALE    1.40f   // crop side = longest box side x this (same as training)
+#define DET_SCORE_THR 0.06f   // lower = finds more hands, more false boxes; the CNN sorts those out
+#define CROP_SCALE    1.80f   // crop side = longest box side x this (same as training)
 #define CNN_MIN_PROB  0.0f    // CNN layer: below this -> "none" (0 = the "none" score alone decides)
 #define SVM_MIN_SCORE -9.0f   // SVM layer: best score below this -> "none" (the "none" score alone decides)
 #define CLS_SIZE      96
+#define MAX_HANDS     3       // boxes looked at per frame, best first, until one shows a gesture
+#define FRAME_BUDGET  185     // ms; no further box is looked at if that would take the frame beyond it: 5 frames a second
+#define HOLD_FRAMES   1       // frames without a hand in which the last box is used once more
+#define VOTES         5       // a gesture is reported when it has VOTES_NEEDED of the last VOTES frames
+#define VOTES_NEEDED  3
 
 enum DecisionLayer { DECISION_CNN, DECISION_SVM };
 
-// Espressif's hand detector (esp-dl models/hand_detect, MIT), set up as in its hand_detect.cpp
-class HandDetector : public dl::detect::DetectImpl {
+#define DET_W         224     // the camera's 320x240 stretched to this: no grey bars that cost time
+#define DET_H         160
+#define DET_INTERNAL  (100 * 1024)   // fast memory for the networks' intermediate results; PSRAM is far slower
+#define CLS_INTERNAL  (48 * 1024)
+#define NMS_IOU       0.5f
+
+// A network whose intermediate results live in fast memory as far as "internal" bytes go. Loading scatters small objects
+// over the fast memory, so the piece is set aside first and handed over at the end: the network is planned twice.
+// The memory of the first plan stays taken, 0.2 MB of the 8 MB PSRAM: the library has no way to give it back.
+typedef std::map<std::string, std::vector<int>> Shapes;
+class FastModel : public dl::Model {
 public:
-  explicit HandDetector(const uint8_t *espdl) {
-    m_model = new dl::Model((const char *)espdl);
-    m_model->minimize();
-    m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {255, 255, 255});
-    m_image_preprocessor->enable_letterbox({114, 114, 114});
-    m_postprocessor = new dl::detect::ESPDetPostProcessor(
-        m_model, m_image_preprocessor, DET_SCORE_THR, 0.5f, 10, {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}});
-  }
-  // frame = RGB565, high byte first. Widened here with the high bits repeated: esp-dl's own conversion fills
-  // zeros, which darkens the picture and loses hands. Best hand first; empty if none, or if hasMemory() is false.
-  std::list<dl::detect::result_t> &detect(const uint8_t *frame, int W, int H) {
-    static std::list<dl::detect::result_t> none;
-    if (m_size != W * H) {
-      heap_caps_free(m_rgb);
-      m_rgb = (uint8_t *)heap_caps_aligned_alloc(16, W * H * 3, MALLOC_CAP_SPIRAM);
-      m_size = m_rgb ? W * H : 0;
-    }
-    if (!m_rgb) return none;
-    uint8_t *d = m_rgb;
-    for (int i = 0; i < W * H; i++, frame += 2) {
-      uint16_t v = ((uint16_t)frame[0] << 8) | frame[1];
-      uint8_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
-      *d++ = (r << 3) | (r >> 2);
-      *d++ = (g << 2) | (g >> 4);
-      *d++ = (b << 3) | (b >> 2);
-    }
-    dl::image::img_t img = {};
-    img.data = m_rgb;
-    img.width = W;
-    img.height = H;
-    img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB888;
-    return run(img);
-  }
-  bool hasMemory() const { return m_rgb; }   // valid after detect()
+  FastModel(const uint8_t *espdl, size_t internal, const Shapes &shapes = {})
+      : FastModel(heap_caps_malloc(internal + 1024, MALLOC_CAP_INTERNAL), espdl, internal, shapes) {}
 
 private:
-  uint8_t *m_rgb = nullptr;
-  int m_size = 0;
+  FastModel(void *aside, const uint8_t *espdl, size_t internal, const Shapes &shapes)
+      : dl::Model((const char *)espdl, fbs::MODEL_LOCATION_IN_FLASH_RODATA, 0, dl::MEMORY_MANAGER_GREEDY, nullptr, true, shapes) {
+    if (!aside) return;                        // not enough: it stays in PSRAM, which works, only slower
+    heap_caps_free(aside);
+    build(internal, dl::MEMORY_MANAGER_GREEDY, false, shapes);
+  }
+};
+
+struct Hand { int box[4]; float score; };   // x0, y0, x1, y1 in the camera picture
+
+// Espressif's hand detector (esp-dl models/hand_detect, MIT). The picture is smoothed (1 4 6 4 1 both ways) and shrunk in
+// one go: the network gets every 1.43rd / 1.5th pixel, and without smoothing the noise of a small camera hides the hands.
+class HandDetector {
+public:
+  explicit HandDetector(const uint8_t *espdl) {
+    m_model = new FastModel(espdl, DET_INTERNAL, {{"images", {1, DET_H, DET_W, 3}}});
+    m_model->minimize();
+    dl::TensorBase *in = m_model->get_input();
+    m_ok = in && in->data && in->size == DET_W * DET_H * 3;
+    if (!m_ok) return;
+    for (int i = 0; i < 512; i++) {
+      m_levelRB[i] = quant(i / 496.0, in->exponent);
+      m_levelG[i] = quant(i / 504.0, in->exponent);
+    }
+  }
+  bool ok() const { return m_ok; }
+  bool fast() { return esp_ptr_internal(m_model->get_output("score0")->data) || esp_ptr_internal(m_model->get_input()->data); }
+  dl::Model *model() { return m_model; }
+
+  // frame = RGB565, high byte first. Best hand first, overlapping ones removed.
+  const std::vector<Hand> &detect(const uint8_t *frame, int W, int H) {
+    shrink(frame, W, H, (int8_t *)m_model->get_input()->data);
+    m_model->run(dl::RUNTIME_MODE_MULTI_CORE);
+    static const char *const names[3][2] = {{"score0", "box0"}, {"score1", "box1"}, {"score2", "box2"}};
+    m_found.clear();
+    for (int s = 0; s < 3; s++) boxes(m_model->get_output(names[s][0]), m_model->get_output(names[s][1]), 8 << s, W, H);
+    std::stable_sort(m_found.begin(), m_found.end(), [](const Hand &a, const Hand &b) { return a.score > b.score; });
+    m_hands.clear();
+    for (const Hand &h : m_found) {
+      bool same = false;
+      for (const Hand &k : m_hands) same = same || iou(h, k) > NMS_IOU;
+      if (!same) m_hands.push_back(h);
+      if (m_hands.size() == 10) break;
+    }
+    for (Hand &h : m_hands)
+      for (int i = 0; i < 4; i++) h.box[i] = std::min(std::max(h.box[i], 0), (i % 2 ? H : W) - 1);
+    return m_hands;
+  }
+
+private:
+  static int8_t quant(double x, int exponent) {
+    const double q = floor(ldexp(x, -exponent) + 0.5);
+    return (int8_t)(q > 127 ? 127 : q);
+  }
+
+  // Three colours in one number: blue from bit 0, green from bit 10, red from bit 21, with room for 16 times the value
+  static inline uint32_t spread(const uint8_t *p) {
+    const uint32_t v = ((uint32_t)p[0] << 8) | p[1];
+    return (v & 0x1F) | ((v & 0x7E0) << 5) | ((v & 0xF800) << 10);
+  }
+  static inline uint32_t redBlue(uint32_t v) { return (v & 0x3FF) | ((v >> 5) & 0x3FF0000); }
+  static inline uint32_t green(uint32_t v) { return (v >> 10) & 0x7FF; }
+
+  void shrink(const uint8_t *frame, int W, int H, int8_t *d) {
+    static uint32_t wide[320 + 4], lines[5][DET_W];
+    static uint16_t from[DET_W];
+    for (int x = 0; x < DET_W; x++) from[x] = x * W / DET_W;
+    for (int oy = 0, next = 0; oy < DET_H; oy++) {                 // next = first line not yet smoothed sideways
+      const int y = oy * H / DET_H;
+      for (; next <= y + 2 && next < H; next++) {
+        const uint8_t *p = frame + (size_t)next * W * 2;
+        for (int x = 0; x < W; x++) wide[x + 2] = spread(p + 2 * x);
+        wide[0] = wide[1] = wide[2];
+        wide[W + 2] = wide[W + 3] = wide[W + 1];
+        uint32_t *l = lines[next % 5];
+        for (int x = 0; x < DET_W; x++) {
+          const uint32_t *q = wide + from[x];
+          l[x] = q[0] + q[4] + 4 * (q[1] + q[3]) + 6 * q[2];
+        }
+      }
+      const uint32_t *l[5];
+      for (int i = 0; i < 5; i++) l[i] = lines[std::min(std::max(y + i - 2, 0), H - 1) % 5];
+      for (int x = 0; x < DET_W; x++) {
+        const uint32_t s = l[0][x] + l[4][x], t = l[1][x] + l[3][x], u = l[2][x];   // up to twice 16 times: still fits
+        const uint32_t rb = redBlue(s) + 4 * redBlue(t) + 6 * redBlue(u), g = green(s) + 4 * green(t) + 6 * green(u);
+        *d++ = m_levelRB[rb >> 20];
+        *d++ = m_levelG[g >> 5];
+        *d++ = m_levelRB[(rb & 0xFFFF) >> 4];
+      }
+    }
+  }
+
+  void boxes(dl::TensorBase *score, dl::TensorBase *box, int stride, int W, int H) {
+    const int8_t *s = (const int8_t *)score->data, *b = (const int8_t *)box->data;
+    const int rows = score->shape[1], cols = score->shape[2];
+    const float scale = ldexpf(1, score->exponent), side = ldexpf(1, box->exponent) * stride;
+    const int limit = (int)floorf(logf(DET_SCORE_THR / (1 - DET_SCORE_THR)) / scale + 0.5f);
+    for (int y = 0; y < rows; y++)
+      for (int x = 0; x < cols; x++, s++, b += 4) {
+        if (*s < limit) continue;
+        const float cx = x * stride + stride / 2, cy = y * stride + stride / 2;
+        m_found.push_back({{(int)((cx - b[0] * side) * W / DET_W), (int)((cy - b[1] * side) * H / DET_H),
+                            (int)((cx + b[2] * side) * W / DET_W), (int)((cy + b[3] * side) * H / DET_H)},
+                           1 / (1 + expf(-*s * scale))});
+      }
+  }
+  static float iou(const Hand &a, const Hand &b) {
+    const int w = std::min(a.box[2], b.box[2]) - std::max(a.box[0], b.box[0]) + 1;
+    const int h = std::min(a.box[3], b.box[3]) - std::max(a.box[1], b.box[1]) + 1;
+    return w > 0 && h > 0 ? (float)(w * h) / (area(a) + area(b) - w * h) : 0;
+  }
+  static int area(const Hand &a) { return (a.box[2] - a.box[0] + 1) * (a.box[3] - a.box[1] + 1); }
+
+  dl::Model *m_model;
+  bool m_ok = false;
+  int8_t m_levelRB[512], m_levelG[512];
+  std::vector<Hand> m_found, m_hands;
 };
 
 // Square around the box, black outside the frame, box-average resize, levelled to the same brightness and
@@ -69,34 +169,50 @@ static void cropToInput(const uint8_t *frame, int W, int H, const int *box, int8
   uint8_t *px = (uint8_t *)dst;   // the 0..255 averages first, replaced by the quantised values below
   uint32_t total = 0;
   uint64_t squares = 0;
+  int at[CLS_SIZE + 1];
+  for (int i = 0; i <= CLS_SIZE; i++) at[i] = i * side / CLS_SIZE;
+  static int16_t from[CLS_SIZE], to[CLS_SIZE], wide[CLS_SIZE];     // columns of the frame that go into each output column
+  for (int i = 0; i < CLS_SIZE; i++) {
+    const int end = std::max(at[i + 1], at[i] + 1);
+    wide[i] = end - at[i];
+    from[i] = std::min(std::max(x0 + at[i], 0), W);
+    to[i] = std::max((int)from[i], std::min(x0 + end, W));
+  }
 
   for (int oy = 0; oy < CLS_SIZE; oy++) {
-    int sy0 = oy * side / CLS_SIZE, sy1 = (oy + 1) * side / CLS_SIZE;
-    if (sy1 <= sy0) sy1 = sy0 + 1;
-    for (int ox = 0; ox < CLS_SIZE; ox++) {
-      int sx0 = ox * side / CLS_SIZE, sx1 = (ox + 1) * side / CLS_SIZE;
-      if (sx1 <= sx0) sx1 = sx0 + 1;
-      uint32_t sum[3] = {0, 0, 0};
-      for (int y = y0 + sy0; y < y0 + sy1; y++) {
-        if (y < 0 || y >= H) continue;
-        for (int x = x0 + sx0; x < x0 + sx1; x++) {
-          if (x < 0 || x >= W) continue;
-          const uint8_t *p = frame + ((size_t)y * W + x) * 2;
-          uint16_t v = ((uint16_t)p[0] << 8) | p[1];
-          uint8_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
-          sum[0] += (r << 3) | (r >> 2);
-          sum[1] += (g << 2) | (g >> 4);
-          sum[2] += (b << 3) | (b >> 2);
+    const int sy0 = at[oy], sy1 = std::max(at[oy + 1], sy0 + 1);
+    static uint32_t rb[CLS_SIZE], g[CLS_SIZE];                     // sums; rb: blue from bit 8, red from bit 19
+    memset(rb, 0, sizeof rb);
+    memset(g, 0, sizeof g);
+    for (int y = std::max(y0 + sy0, 0); y < std::min(y0 + sy1, H); y++) {
+      const uint16_t *line = (const uint16_t *)frame + (size_t)y * W;
+      for (int ox = 0; ox < CLS_SIZE; ox++) {
+        uint32_t a = 0, b = 0;
+        for (const uint16_t *p = line + from[ox], *e = line + to[ox]; p < e; p++) {
+          const uint32_t v = *p;                                   // bytes swapped: gggbbbbb rrrrrggg -> low green, blue, red, high green
+          a += (v | v << 16) & 0x00F81F00;
+          b += ((v & 7) << 3) + (v >> 13);
         }
-      }
-      const uint32_t n = (sy1 - sy0) * (sx1 - sx0);
-      for (int c = 0; c < 3; c++) {
-        const uint32_t v = (2 * sum[c] + n) / (2 * n);
-        *px++ = v;
-        total += v;
-        squares += v * v;
+        rb[ox] += a;
+        g[ox] += b;
       }
     }
+    uint32_t sum = 0, sq = 0, k5 = 0, k6 = 0;
+    for (int ox = 0, last = 0; ox < CLS_SIZE; ox++) {
+      if (wide[ox] != last) {                                      // only two widths take turns: divide when it changes
+        last = wide[ox];
+        const uint32_t n = (sy1 - sy0) * last;
+        k5 = (255 * 65536 + 31 * n / 2) / (31 * n), k6 = (255 * 65536 + 63 * n / 2) / (63 * n);
+      }
+      const uint32_t c[3] = {((rb[ox] >> 19) * k5 + 32768) >> 16, (g[ox] * k6 + 32768) >> 16, ((rb[ox] >> 8 & 0x7FF) * k5 + 32768) >> 16};
+      for (uint32_t v : c) {
+        *px++ = v;
+        sum += v;
+        sq += v * v;
+      }
+    }
+    total += sum;
+    squares += sq;
   }
 
   const int count = CLS_SIZE * CLS_SIZE * 3;
@@ -139,7 +255,7 @@ static int decide(DecisionLayer layer, const float *f, float *conf) {
 class GestureCNN {
 public:
   bool load(const uint8_t *espdl) {
-    m_model = new dl::Model((const char *)espdl);
+    m_model = new FastModel(espdl, CLS_INTERNAL);
     m_in = m_model->get_input();
     m_out = m_model->get_output();
     return m_in && m_out && m_in->dtype == dl::DATA_TYPE_INT8 && m_out->dtype == dl::DATA_TYPE_INT8 &&
@@ -149,7 +265,7 @@ public:
   bool selfTest() { return m_model->test() == ESP_OK; }
   void run(const uint8_t *frame, int W, int H, const int *box, float *features) {
     cropToInput(frame, W, H, box, (int8_t *)m_in->data, m_in->exponent);
-    m_model->run();
+    m_model->run(dl::RUNTIME_MODE_MULTI_CORE);
     const float scale = ldexpf(1.0f, m_out->exponent);
     for (int i = 0; i < NUM_FEATURES; i++) features[i] = ((int8_t *)m_out->data)[i] * scale;
   }
@@ -159,93 +275,90 @@ private:
   dl::TensorBase *m_in = nullptr, *m_out = nullptr;
 };
 
-// Our CNN is good at telling whether there is a gesture, but takes many pointing fingers for a thumb. When it says
-// like, indexleft or indexright, Espressif's gesture network (esp-dl models/hand_gesture_recognition, MIT) looks at
-// the hand as well, and a layer trained on our photos picks one of the three. It never adds or removes a gesture.
-#define LOOK_SIZE   128
-#define LOOK_MARGIN 1.1     // crop size relative to the hand box
-#define LOOK_CELLS  4       // the network's last picture-shaped output: 4x4 cells ...
-#define LOOK_DEPTH  1280    // ... of 1280 numbers, averaged over each quarter of the crop
+// One frame, from picture to answer
+struct Reading {
+  bool hand, held;            // held: no hand found, the box of the frame before was used
+  int box[4];
+  float score;                // of the detector
+  int cls[2];                 // by DecisionLayer
+  float conf[2];
+  uint32_t msDetect, msCnn;   // finding the hands; the CNN on all boxes that were looked at
+};
 
-class SecondLook {
+class GestureReader {
 public:
-  bool load(const uint8_t *espdl) {
-    m_model = new dl::Model((const char *)espdl);
-    dl::TensorBase *in = m_model->get_input();
-    if (!in || in->dtype != dl::DATA_TYPE_INT8 || in->size != LOOK_SIZE * LOOK_SIZE * 3) return false;
-    m_in = new dl::TensorBase({1, LOOK_SIZE, LOOK_SIZE, 3}, nullptr, in->exponent, dl::DATA_TYPE_INT8, true, MALLOC_CAP_SPIRAM);
-    m_out = new dl::TensorBase({1, LOOK_CELLS, LOOK_CELLS, LOOK_DEPTH}, nullptr, LOOK_EXPONENT, dl::DATA_TYPE_INT8, true, MALLOC_CAP_SPIRAM);
-    if (!m_in->data || !m_out->data) return false;
-    m_inputs[m_model->get_inputs().begin()->first] = m_in;
-    static const double mean[3] = {123.675, 116.28, 103.53}, std[3] = {58.395, 57.12, 57.375};
-    for (int c = 0; c < 3; c++)
-      for (int v = 0; v < 256; v++) {
-        const double q = floor(ldexp((v - mean[c]) / std[c], -in->exponent) + 0.5);
-        m_level[c][v] = (int8_t)(q < -128 ? -128 : q > 127 ? 127 : q);
-      }
-    return true;
-  }
-  static bool wants(int cls) {
-    for (int c : LOOK_CLASSES) if (c == cls) return true;
-    return false;
-  }
-  // Returns one of LOOK_CLASSES. frame and box as for GestureCNN::run().
-  int run(const uint8_t *frame, int W, int H, const int *box) {
-    crop(frame, W, H, box);
-    m_model->run(m_inputs, dl::RUNTIME_MODE_SINGLE_CORE, {{LOOK_OUTPUT, m_out}});
-    average();
-    int best = 0;
-    for (int c = 0; c < LOOK_NUM_CLASSES; c++) {
-      m_score[c] = LOOK_B[c];
-      for (int i = 0; i < 4 * LOOK_DEPTH; i++) m_score[c] += LOOK_W[c * 4 * LOOK_DEPTH + i] * m_quarter[i];
-      if (m_score[c] > m_score[best]) best = c;
+  GestureReader(HandDetector &detector, GestureCNN &cnn, uint32_t budget = FRAME_BUDGET)
+      : m_detector(detector), m_cnn(cnn), m_budget(budget) {}
+  // The detector's best box is often not the hand that shows the gesture (a face, half a hand): if the deciding layer
+  // sees nothing in it, the next ones get a chance.
+  Reading read(const uint8_t *frame, int W, int H, DecisionLayer layer) {
+    Reading first = {}, r = {};
+    const uint32_t start = millis();
+    auto &hands = m_detector.detect(frame, W, H);
+    first.msDetect = millis() - start;
+    first.cls[0] = first.cls[1] = CLASS_NONE;
+    if (hands.empty()) {
+      if (m_missed++ >= HOLD_FRAMES) return first;
+      first.hand = first.held = true;
+      look(frame, W, H, m_box, first);
+      return first;
     }
-    return LOOK_CLASSES[best];
+    int n = 0;
+    for (auto &h : hands) {
+      if (n == MAX_HANDS || (n && millis() - start + first.msCnn / n > m_budget)) break;
+      r = first;
+      r.hand = true;
+      r.score = h.score;
+      look(frame, W, H, h.box, r);
+      first.msCnn = r.msCnn;
+      if (n++ == 0) first = r;
+      if (r.cls[layer] != CLASS_NONE) break;
+    }
+    if (r.cls[layer] == CLASS_NONE) {         // nothing in any of them: report the best box
+      r = first;
+    }
+    memcpy(m_box, r.box, sizeof m_box);
+    m_missed = 0;
+    return r;
   }
-  const int8_t *input() const { return (const int8_t *)m_in->data; }
-  const int8_t *features() const { return m_quarter; }
-  const float *scores() const { return m_score; }
+  void forget() { m_missed = HOLD_FRAMES; }   // the next frame has nothing to do with the last one
 
 private:
-  // The box itself, not a square: stretched to 128x128, nearest pixel, black outside the frame
-  void crop(const uint8_t *frame, int W, int H, const int *box) {
-    const double w = (box[2] - box[0]) * LOOK_MARGIN, h = (box[3] - box[1]) * LOOK_MARGIN;
-    const int x0 = (int)rint((box[0] + box[2]) / 2.0 - w / 2), y0 = (int)rint((box[1] + box[3]) / 2.0 - h / 2);
-    const int cw = std::max((int)rint(w), 1), ch = std::max((int)rint(h), 1);
-    int8_t *d = (int8_t *)m_in->data;
-    for (int oy = 0; oy < LOOK_SIZE; oy++) {
-      const int y = y0 + (int)(oy * (ch / (double)LOOK_SIZE));
-      for (int ox = 0; ox < LOOK_SIZE; ox++) {
-        const int x = x0 + (int)(ox * (cw / (double)LOOK_SIZE));
-        uint8_t r = 0, g = 0, b = 0;
-        if (x >= 0 && x < W && y >= 0 && y < H) {
-          const uint8_t *p = frame + ((size_t)y * W + x) * 2;
-          const uint16_t v = ((uint16_t)p[0] << 8) | p[1];
-          r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
-          r = (r << 3) | (r >> 2), g = (g << 2) | (g >> 4), b = (b << 3) | (b >> 2);
-        }
-        *d++ = m_level[0][r];
-        *d++ = m_level[1][g];
-        *d++ = m_level[2][b];
-      }
-    }
-  }
-  void average() {
-    const int8_t *f = (const int8_t *)m_out->data;
-    const int half = LOOK_CELLS / 2;
-    for (int q = 0; q < 4; q++)
-      for (int c = 0; c < LOOK_DEPTH; c++) {
-        int sum = 0;
-        for (int y = 0; y < half; y++)
-          for (int x = 0; x < half; x++) sum += f[(((q / 2) * half + y) * LOOK_CELLS + (q % 2) * half + x) * LOOK_DEPTH + c];
-        m_quarter[q * LOOK_DEPTH + c] = (int8_t)rint(sum / (double)(half * half));   // half to even, as in Python
-      }
+  void look(const uint8_t *frame, int W, int H, const int *box, Reading &r) {
+    float f[NUM_FEATURES];
+    memcpy(r.box, box, sizeof r.box);
+    const uint32_t t = millis();
+    m_cnn.run(frame, W, H, box, f);
+    for (int k = 0; k < 2; k++) r.cls[k] = decide((DecisionLayer)k, f, &r.conf[k]);
+    r.msCnn += millis() - t;
   }
 
-  dl::Model *m_model = nullptr;
-  dl::TensorBase *m_in = nullptr, *m_out = nullptr;
-  std::map<std::string, dl::TensorBase *> m_inputs;
-  int8_t m_level[3][256];
-  int8_t m_quarter[4 * LOOK_DEPTH];
-  float m_score[LOOK_NUM_CLASSES];
+  HandDetector &m_detector;
+  GestureCNN &m_cnn;
+  uint32_t m_budget;
+  int m_box[4] = {}, m_missed = HOLD_FRAMES;
+};
+
+// Reports a gesture once, when enough of the last frames show it, and again only after it was gone
+class GestureVote {
+public:
+  GestureVote() { for (int &c : m_last) c = CLASS_NONE; }
+  // Returns the class to report now, or CLASS_NONE
+  int add(int cls) {
+    m_last[m_at++ % VOTES] = cls;
+    int count[NUM_CLASSES] = {}, best = -1, gestures = 0;
+    for (int c : m_last) count[c]++;
+    for (int c = 0; c < NUM_CLASSES; c++) {
+      if (c == CLASS_NONE) continue;
+      gestures += count[c];
+      if (best < 0 || count[c] > count[best]) best = c;
+    }
+    if (count[best] >= VOTES_NEEDED && cls == best && best != m_sent && 2 * count[best] > gestures) return m_sent = best;
+    if (count[CLASS_NONE] >= VOTES_NEEDED) m_sent = CLASS_NONE;
+    return CLASS_NONE;
+  }
+
+private:
+  int m_last[VOTES], m_sent = CLASS_NONE;
+  unsigned m_at = 0;
 };
