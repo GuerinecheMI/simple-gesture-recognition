@@ -149,15 +149,17 @@ their CNN learned from other people only.
 
 <div align="center"><img src="docs/accuracy.svg" alt="Right answers per iteration in a room not used in training, up to version 1.0: 87% on hand crops, 74% on full camera frames" width="760"></div>
 
-| Version | What changed | New room: crops / full frames |
-|---|---|:-:|
-| **1.3** | 8 instead of 2 frames per second: smaller CNN, faster hand detection | not measured yet |
-| 1.2 | Sees the whole pointing finger, tries up to three hands per frame, trained on camera-like pictures | not measured yet |
-| 1.1 | Smooths the picture before looking for the hand: finds hands in noisy, dim pictures | not measured yet |
-| 1.0 | CNN trained on 4,324 people, second look for like / left / right | 87% / 74% |
-| 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ² |
-| 0.2 | First version entirely on the board | 30% / 7% ² |
-| 0.1 | Landmark models in Python | – |
+| Version | What changed | New room: crops / full frames | Firmware |
+|---|---|:-:|:-:|
+| **[1.3](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/9b1726ed06d629a71e65a3c9870713e818cdc931)** | 8 instead of 2 frames per second: smaller CNN, faster hand detection | not measured yet | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/9b1726ed06d629a71e65a3c9870713e818cdc931/release/gesture_cam.bin) |
+| [1.2](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/632573a94f5e44eb2915433d7e74fb8129f0b89d) | Sees the whole pointing finger, tries up to three hands per frame, trained on camera-like pictures | not measured yet | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/632573a94f5e44eb2915433d7e74fb8129f0b89d/release/gesture_cam.bin) |
+| [1.1](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/188e9d4ca55790aa8311d3f89ca4c575d557e5fb) | Smooths the picture before looking for the hand: finds hands in noisy, dim pictures | not measured yet | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/188e9d4ca55790aa8311d3f89ca4c575d557e5fb/release/gesture_cam.bin) |
+| [1.0](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/f11372f7e72ece7365ef19272067cf9ce1b2a052) | CNN trained on 4,324 people, second look for like / left / right | 87% / 74% | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/f11372f7e72ece7365ef19272067cf9ce1b2a052/release/gesture_cam.bin) |
+| [0.3](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/0c47c7f26a50226c2893c7e0a707928c645aa815) | Same light and contrast for every crop, emulator | 54% / 40% ² | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/0c47c7f26a50226c2893c7e0a707928c645aa815/release/gesture_cam.bin) |
+| [0.2](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/a3abf14816b5eee25d917b52365f50574304cc1f) | First version entirely on the board | 30% / 7% ² | [.bin](https://github.com/GuerinecheMI/simple-gesture-recognition/raw/a3abf14816b5eee25d917b52365f50574304cc1f/release/gesture_cam.bin) |
+| [0.1](https://github.com/GuerinecheMI/simple-gesture-recognition/tree/415749ec75e43006d7ab01c67cde908c9f603526) | Landmark models in Python | – | – |
+
+The number leads to the code of that version. Its firmware goes to address 0x0 of the board, as in `flash.ps1`.
 
 ² Full frames only where a hand was found.
 
