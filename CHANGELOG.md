@@ -4,7 +4,8 @@
 Details and the attempts in between: [docs/ITERATIONS.md](docs/ITERATIONS.md).
 
 ## 1.3
-**8 instead of 2 frames per second** in the emulator at chip speed. Our own photos: not measured yet
+**In the emulator at chip speed: 8.7 frames per second, never below 5.5; 88% in bright light, 87% indoors.** Our own photos:
+not measured yet
 - New small CNN: 17 instead of 193 ms. Every layer's weights fit into the chip's data cache. It learned from the CNN of 1.2
 - Hand detector: 94 instead of 283 ms. No grey bars around the picture, intermediate results in fast memory, both cores,
   smoothing and shrinking in one step

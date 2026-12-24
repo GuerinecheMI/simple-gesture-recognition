@@ -142,6 +142,10 @@ out within 4%. One trap on the way: Espressif's newest figures belong to a newer
 PSRAM again for every single pixel. The new CNN has wide layers only where they are 1x1, and none has more than 18 KB. It
 learned from the old one and gets the same score on the pictures used for development.
 
+**Result**, on people it has never seen: 8.7 frames per second, the slowest frame of 750 seconds 183 ms (5.5 per second).
+88% of the gestures in bright light and 87% indoors, where 1.2 had 91% and 88%; 90% and 90% when only the hand is turned, as
+before. 11 false gestures in 200 scenes, where 1.2 had 5.
+
 **What the simulation found before a board could.** The networks took each other's fast memory, depending on which was loaded
 first. With only two buffers the camera had to pause. And one thing it cannot see: every line of serial output would have
 held up the picture for 10 ms.

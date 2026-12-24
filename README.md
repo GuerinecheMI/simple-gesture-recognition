@@ -32,7 +32,7 @@ SELFTEST PASS
 READY, free PSRAM ..., hand detector in fast memory
 FRAME hand 0.82 [101 85 212 196] | cnn like 0.97 | svm like +1.10 | ...
 GESTURE like
-SPEED 8.1 fps, slowest frame 170 ms
+SPEED 8.7 fps, slowest frame 149 ms
 ```
 
 Send `c` or `s` to let the CNN or the SVM decide.
@@ -89,7 +89,15 @@ flowchart LR
 The complete app on the emulated ESP32-S3, running as fast as the real chip would, watching people it has never seen through
 a pretend OV2640 with sensor noise. Counted is the `GESTURE` line it prints; each gesture is shown for 1.5 seconds.
 
-*(Being measured.)*
+| | like | dislike | stop | left | right | **all** | false gestures |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Bright light | 17/20 | 20/20 | 20/20 | 17/20 | 14/20 | **88%** | 6 of 100 scenes |
+| Indoor light | 17/20 | 20/20 | 20/20 | 17/20 | 13/20 | **87%** | 5 of 100 |
+| Bright, only the hand turned ¹ | ″ | ″ | ″ | 17/20 | 16/20 | **90%** | 4 of 40 |
+| Indoor, only the hand turned ¹ | ″ | ″ | ″ | 18/20 | 15/20 | **90%** | 3 of 40 |
+
+It never named a wrong gesture; what is missing was not reported. Nearly all false gestures are other hand signs, the
+hardest case.
 
 ¹ The public photo set has nobody pointing sideways, so raised index fingers are turned: the whole photo in the first two
 rows, only the hand in the last two, which looks more like real pointing.
@@ -98,7 +106,9 @@ rows, only the hand in the last two, which looks more like real pointing.
 
 | | frames per second |
 |---|:-:|
-| Version 1.3, first runs | 8.1, slowest frame 170 ms |
+| Average | **8.7** |
+| Slowest 5 seconds | 7.7 |
+| Slowest single frame of 750 seconds (183 ms) | **5.5** |
 | Version 1.2, for comparison | 1.4 to 2 |
 
 QEMU does not run at the speed of the chip by itself. `tools/timing` counts what every instruction and every access to the slow
