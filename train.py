@@ -315,6 +315,10 @@ def train_on_people(a):
 
 
 def export(net, x, idx, wc, bc, ws, bs, folder):
+    from hagrid_wide import WIDE_CANVAS
+    from pipeline import CROP_SCALE
+    if not folder and abs(CROP - CROP_SCALE / WIDE_CANVAS) > 1e-6:
+        sys.exit("not written: the firmware shows the CNN a wider crop than this network learned from. Use tools/train_wide.py")
     out = folder or ROOT / "models"
     out.mkdir(parents=True, exist_ok=True)
     quantize(net, wc.shape[1], clean(x[idx[torch.randperm(len(idx))[:256]]]), out)

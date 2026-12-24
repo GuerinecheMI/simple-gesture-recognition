@@ -28,6 +28,7 @@ static Header hdr;
 static HandDetector *detector;
 static GestureCNN cnn;
 static SecondLook *look;
+static GestureReader *reader;
 static uint8_t *frame;
 static int8_t *crop;
 
@@ -36,19 +37,20 @@ static void loadFrame(int i) { readFlash(frame, 4096 + (uint32_t)i * FRAME_BYTES
 static uint32_t crc(const void *p, size_t n) { return esp_rom_crc32_le(0, (const uint8_t *)p, n); }   // = zlib.crc32
 
 static void printCnn(const char *kind, int id, const int *box) {
-  float f[NUM_FEATURES], pCnn, sSvm;
+  float f[NUM_FEATURES], pCnn, sSvm, leadCnn, leadSvm;
   cropToInput(frame, W, H, box, crop, hdr.cropExponent);
   Serial.printf("SIM %s_CROP %d %08x\n", kind, id, (unsigned)crc(crop, CLS_SIZE * CLS_SIZE * 3));
   cnn.run(frame, W, H, box, f);
   Serial.printf("SIM %s_FEAT %d", kind, id);
-  for (float v : f) Serial.printf(" %.6f", v);
-  int byCnn = decide(DECISION_CNN, f, &pCnn), bySvm = decide(DECISION_SVM, f, &sSvm);
+  for (float v : f) Serial.printf(" %.10f", v);      // exact: multiples of 1/128
+  int byCnn = decide(DECISION_CNN, f, &pCnn, &leadCnn), bySvm = decide(DECISION_SVM, f, &sSvm, &leadSvm);
   Serial.printf("\nSIM %s_DECIDE %d %s %.6f %s %.6f\n", kind, id, LABELS[byCnn], pCnn, LABELS[bySvm], sSvm);
   int picked = look->run(frame, W, H, box);
   Serial.printf("SIM %s_LOOK %d %08x %08x %s", kind, id, (unsigned)crc(look->input(), LOOK_SIZE * LOOK_SIZE * 3),
                 (unsigned)crc(look->features(), 4 * LOOK_DEPTH), LABELS[picked]);
   for (int c = 0; c < LOOK_NUM_CLASSES; c++) Serial.printf(" %.6f", look->scores()[c]);
-  Serial.printf(" %s %s\n", LABELS[SecondLook::wants(byCnn) ? picked : byCnn], LABELS[SecondLook::wants(bySvm) ? picked : bySvm]);
+  Serial.printf(" %s %s\n", LABELS[SecondLook::wants(DECISION_CNN, byCnn, leadCnn) ? picked : byCnn],
+                LABELS[SecondLook::wants(DECISION_SVM, bySvm, leadSvm) ? picked : bySvm]);
 }
 
 static void printHeap(int n) {
@@ -59,17 +61,10 @@ static void printHeap(int n) {
 
 // What gesture_cam.ino's loop() does with one frame, reduced to a checksum of the results
 static uint32_t runOnce() {
-  auto &hands = detector->detect(frame, W, H);
-  if (hands.empty()) return 0;
-  struct { float f[NUM_FEATURES], conf[2]; int cls[2], box[4]; } r;
-  memcpy(r.box, hands.front().box.data(), sizeof r.box);
-  cnn.run(frame, W, H, r.box, r.f);
-  for (int k = 0; k < 2; k++) r.cls[k] = decide((DecisionLayer)k, r.f, &r.conf[k]);
-  if (SecondLook::wants(r.cls[0]) || SecondLook::wants(r.cls[1])) {
-    int picked = look->run(frame, W, H, r.box);
-    for (int &c : r.cls) if (SecondLook::wants(c)) c = picked;
-  }
-  return crc(&r, sizeof r);
+  reader->forget();
+  Reading r = reader->read(frame, W, H, DECISION_CNN);
+  r.msDetect = r.msCnn = r.msLook = 0;
+  return crc(&r.box, sizeof r.box) ^ crc(&r.cls, sizeof r.cls) ^ crc(&r.conf, sizeof r.conf);
 }
 
 void setup() {
@@ -83,6 +78,7 @@ void setup() {
   detector = new HandDetector(hand_detect_espdl);
   look = new SecondLook;
   if (!look->load(second_look_espdl)) { Serial.println("SIM ERR second look"); return; }
+  reader = new GestureReader(*detector, cnn, *look);
   frame = (uint8_t *)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
   crop = (int8_t *)heap_caps_malloc(CLS_SIZE * CLS_SIZE * 3, MALLOC_CAP_SPIRAM);
   if (!frame || !crop) { Serial.println("SIM ERR out of PSRAM"); return; }
@@ -100,10 +96,22 @@ void setup() {
       Serial.printf(" %08x", (unsigned)crc(t->data, t->get_bytes()));
     }
     Serial.printf("\nSIM MS %d %u\n", i, (unsigned)ms);
-    if (hands.empty()) { Serial.printf("SIM DET %d none\n", i); continue; }
+    int id = 0;
+    for (auto &h : hands) {
+      Serial.printf("SIM HAND %d %.6f %d %d %d %d\n", i * 100 + id, h.score, h.box[0], h.box[1], h.box[2], h.box[3]);
+      if (++id == MAX_HANDS) break;
+    }
+    if (hands.empty()) { Serial.printf("SIM DET %d none\nSIM READ %d none 0 0 0 0 none 0 0 0 0\n", i, i); continue; }
     const auto &b = hands.front().box;
     Serial.printf("SIM DET %d %.6f %d %d %d %d\n", i, hands.front().score, b[0], b[1], b[2], b[3]);
     printCnn("DET", i, b.data());
+    Serial.printf("SIM READ %d", i);
+    for (int k = 0; k < 2; k++) {
+      reader->forget();
+      const Reading r = reader->read(frame, W, H, (DecisionLayer)k);
+      Serial.printf(" %s %d %d %d %d", LABELS[r.cls[k]], r.box[0], r.box[1], r.box[2], r.box[3]);
+    }
+    Serial.println();
   }
   for (int i = 0; i < (int)hdr.numForced; i++) {
     Forced fc;

@@ -3,6 +3,15 @@
 "New room" is a room left out of training: right answers on hand crops / full camera frames, all five gestures.
 Details and the attempts in between: [docs/ITERATIONS.md](docs/ITERATIONS.md).
 
+## 1.2
+**In the emulator, people it has never seen: 91% in bright light, 88% indoors.** Our own photos: not measured yet
+- The CNN sees 1.8 instead of 1.4 times the hand box, so the pointing finger is in the picture. Trained on 38,813
+  camera-like crops of 3,920 other people, with noise, blur and dim light
+- Up to three boxes per frame are tried, with a lower limit for what counts as a hand
+- Reports a gesture when 3 of the last 5 frames agree; a hand lost for one frame no longer interrupts it
+- The second look only decides when the CNN is unsure. It had learned from our own photos only and took strangers' fingers
+  for thumbs
+
 ## 1.1
 **New room: not measured yet** (same networks as 1.0)
 - Smooths the picture before looking for the hand. Sensor noise alone hid half of the hands

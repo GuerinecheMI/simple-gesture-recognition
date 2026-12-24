@@ -1,4 +1,4 @@
-// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM) -> like / left / right: second look
+// hand detect -> square crop -> CNN features -> decision layer (CNN or SVM) -> unsure which one: second look
 // tools/pipeline.py is the PC copy of this file: keep the constants in step.
 #pragma once
 #include <espdlx.h>
@@ -8,11 +8,17 @@
 #include "dl_detect_espdet_postprocessor.hpp"
 #include "decision_weights.h"
 
-#define DET_SCORE_THR 0.15f   // lower = finds more hands, more false boxes
-#define CROP_SCALE    1.40f   // crop side = longest box side x this (same as training)
+#define DET_SCORE_THR 0.06f   // lower = finds more hands, more false boxes; the CNN sorts those out
+#define CROP_SCALE    1.80f   // crop side = longest box side x this (same as training)
 #define CNN_MIN_PROB  0.0f    // CNN layer: below this -> "none" (0 = the "none" score alone decides)
 #define SVM_MIN_SCORE -9.0f   // SVM layer: best score below this -> "none" (the "none" score alone decides)
 #define CLS_SIZE      96
+#define MAX_HANDS     3       // boxes looked at per frame, best first, until one shows a gesture
+#define HOLD_FRAMES   1       // frames without a hand in which the last box is used once more
+#define LOOK_BELOW_CNN 2.0f   // second look when like / left / right win by less than this (score) ...
+#define LOOK_BELOW_SVM 0.6f   // ... over the next of the three
+#define VOTES         5       // a gesture is reported when it has VOTES_NEEDED of the last VOTES frames
+#define VOTES_NEEDED  3
 
 enum DecisionLayer { DECISION_CNN, DECISION_SVM };
 
@@ -137,8 +143,9 @@ static void cropToInput(const uint8_t *frame, int W, int H, const int *box, int8
 }
 
 // Both layers are score[c] = dot(W[c], f) + B[c]; they differ in how W and B were trained and in how
-// an unsure result is rejected. Returns the class; *conf = probability (CNN) or score (SVM).
-static int decide(DecisionLayer layer, const float *f, float *conf) {
+// an unsure result is rejected. Returns the class; *conf = probability (CNN) or score (SVM);
+// *lead = how far the winner is ahead of the best other class of the second look (like, left, right).
+static int decide(DecisionLayer layer, const float *f, float *conf, float *lead) {
   const float *W = layer == DECISION_SVM ? SVM_W : CNN_W;
   const float *B = layer == DECISION_SVM ? SVM_B : CNN_B;
   float s[NUM_CLASSES];
@@ -148,6 +155,8 @@ static int decide(DecisionLayer layer, const float *f, float *conf) {
     for (int i = 0; i < NUM_FEATURES; i++) s[c] += W[c * NUM_FEATURES + i] * f[i];
     if (s[c] > s[best]) best = c;
   }
+  *lead = INFINITY;
+  for (int c : LOOK_CLASSES) if (c != best) *lead = std::min(*lead, s[best] - s[c]);
   if (layer == DECISION_SVM) {
     *conf = s[best];
     return s[best] < SVM_MIN_SCORE ? CLASS_NONE : best;
@@ -181,9 +190,9 @@ private:
   dl::TensorBase *m_in = nullptr, *m_out = nullptr;
 };
 
-// Our CNN is good at telling whether there is a gesture, but takes many pointing fingers for a thumb. When it says
-// like, indexleft or indexright, Espressif's gesture network (esp-dl models/hand_gesture_recognition, MIT) looks at
-// the hand as well, and a layer trained on our photos picks one of the three. It never adds or removes a gesture.
+// Our CNN is good at telling whether there is a gesture. When it can hardly tell like, indexleft and indexright apart,
+// Espressif's gesture network (esp-dl models/hand_gesture_recognition, MIT) looks at the hand as well, and a layer
+// trained on our photos picks one of the three. It never adds or removes a gesture.
 #define LOOK_SIZE   128
 #define LOOK_MARGIN 1.1     // crop size relative to the hand box
 #define LOOK_CELLS  4       // the network's last picture-shaped output: 4x4 cells ...
@@ -207,8 +216,8 @@ public:
       }
     return true;
   }
-  static bool wants(int cls) {
-    for (int c : LOOK_CLASSES) if (c == cls) return true;
+  static bool wants(DecisionLayer layer, int cls, float lead) {
+    for (int c : LOOK_CLASSES) if (c == cls) return lead < (layer == DECISION_SVM ? LOOK_BELOW_SVM : LOOK_BELOW_CNN);
     return false;
   }
   // Returns one of LOOK_CLASSES. frame and box as for GestureCNN::run().
@@ -270,4 +279,100 @@ private:
   int8_t m_level[3][256];
   int8_t m_quarter[4 * LOOK_DEPTH];
   float m_score[LOOK_NUM_CLASSES];
+};
+
+// One frame, from picture to answer
+struct Reading {
+  bool hand, held;            // held: no hand found, the box of the frame before was used
+  int box[4];
+  float score;                // of the detector
+  int cls[2];                 // by DecisionLayer
+  float conf[2];
+  uint32_t msDetect, msCnn, msLook;
+};
+
+class GestureReader {
+public:
+  GestureReader(HandDetector &detector, GestureCNN &cnn, SecondLook &look) : m_detector(detector), m_cnn(cnn), m_look(look) {}
+  // The detector's best box is often not the hand that shows the gesture (a face, half a hand): if the deciding layer
+  // sees nothing in it, the next ones get a chance.
+  Reading read(const uint8_t *frame, int W, int H, DecisionLayer layer) {
+    Reading first = {}, r = {};
+    uint32_t t = millis();
+    auto &hands = m_detector.detect(frame, W, H);
+    first.msDetect = millis() - t;
+    first.cls[0] = first.cls[1] = CLASS_NONE;
+    if (hands.empty()) {
+      if (m_missed++ >= HOLD_FRAMES) return first;
+      first.hand = first.held = true;
+      look(frame, W, H, m_box, first);
+      return first;
+    }
+    int n = 0;
+    for (auto &h : hands) {
+      if (n == MAX_HANDS) break;
+      r = first;
+      r.hand = true;
+      r.score = h.score;
+      look(frame, W, H, h.box.data(), r);
+      first.msCnn = r.msCnn, first.msLook = r.msLook;
+      if (n++ == 0) first = r;
+      if (r.cls[layer] != CLASS_NONE) break;
+    }
+    if (r.cls[layer] == CLASS_NONE) {         // nothing in any of them: report the best box
+      r = first;
+    }
+    memcpy(m_box, r.box, sizeof m_box);
+    m_missed = 0;
+    return r;
+  }
+  void forget() { m_missed = HOLD_FRAMES; }   // the next frame has nothing to do with the last one
+
+private:
+  void look(const uint8_t *frame, int W, int H, const int *box, Reading &r) {
+    float f[NUM_FEATURES], lead[2];
+    memcpy(r.box, box, sizeof r.box);
+    uint32_t t = millis();
+    m_cnn.run(frame, W, H, box, f);
+    bool again[2];
+    for (int k = 0; k < 2; k++) {
+      r.cls[k] = decide((DecisionLayer)k, f, &r.conf[k], &lead[k]);
+      again[k] = SecondLook::wants((DecisionLayer)k, r.cls[k], lead[k]);
+    }
+    r.msCnn += millis() - t;
+    if (!again[0] && !again[1]) return;
+    t = millis();
+    const int picked = m_look.run(frame, W, H, box);
+    for (int k = 0; k < 2; k++) if (again[k]) r.cls[k] = picked;
+    r.msLook += millis() - t;
+  }
+
+  HandDetector &m_detector;
+  GestureCNN &m_cnn;
+  SecondLook &m_look;
+  int m_box[4] = {}, m_missed = HOLD_FRAMES;
+};
+
+// Reports a gesture once, when enough of the last frames show it, and again only after it was gone
+class GestureVote {
+public:
+  GestureVote() { for (int &c : m_last) c = CLASS_NONE; }
+  // Returns the class to report now, or CLASS_NONE
+  int add(int cls) {
+    m_last[m_at++ % VOTES] = cls;
+    int count[NUM_CLASSES] = {}, best = -1, gestures = 0;
+    for (int c : m_last) count[c]++;
+    for (int c = 0; c < NUM_CLASSES; c++) {
+      if (c == CLASS_NONE) continue;
+      gestures += count[c];
+      if (best < 0 || count[c] > count[best]) best = c;
+    }
+    if (count[best] >= VOTES_NEEDED && cls == best && best != m_sent && 2 * count[best] > gestures) return m_sent = best;
+    if (count[CLASS_NONE] >= VOTES_NEEDED) m_sent = CLASS_NONE;
+    return CLASS_NONE;
+  }
+
+private:
+  int m_last[VOTES], m_sent = CLASS_NONE;
+  unsigned m_at = 0;
 };

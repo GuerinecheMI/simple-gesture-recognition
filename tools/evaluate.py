@@ -37,6 +37,12 @@ def second_look():
                       a["LOOK_W"].reshape(len(classes), -1), a["LOOK_B"])
 
 
+def feature_step():
+    """what 1 in the CNN's int8 output stands for"""
+    from espdl_sim import EspdlModel
+    return 2.0 ** EspdlModel(ROOT / "models/gesture_cnn.espdl").exp["features"]
+
+
 def decide(layer, w, b, f, none):
     """-> class, score (SVM) or probability (CNN)"""
     s = w @ f + b
@@ -47,9 +53,34 @@ def decide(layer, w, b, f, none):
     return none if p < CNN_MIN_PROB else c, p
 
 
+LOOK_BELOW = {"CNN": 2.0, "SVM": 0.6}      # firmware: LOOK_BELOW_CNN, LOOK_BELOW_SVM
+
+
+def wants_look(layer, w, b, f, look):
+    """is the winner like, left or right, and hardly ahead of the next of the three?"""
+    s = w @ f + b
+    c = int(s.argmax())
+    return c in look.classes and s[c] - max(s[k] for k in look.classes if k != c) < LOOK_BELOW[layer]
+
+
+def read(p, dec, look, cam, layer, none, hands=None):
+    """one frame, start to finish, as GestureReader in pipeline.h -> class, box (None: no hand)"""
+    from pipeline import MAX_HANDS, square_crop
+    first = None
+    for box, _ in (p.detect_all(cam) if hands is None else hands)[:MAX_HANDS]:
+        f = p.features(square_crop(cam, box))
+        c = decide(layer, *dec[layer], f, none)[0]
+        if wants_look(layer, *dec[layer], f, look):
+            c = look.pick(look.features(cam, box)[1])[0]
+        if c != none:
+            return c, box
+        first = first or box
+    return none, first
+
+
 def work(job):
     import torch
-    from pipeline import Pipeline, imread_rgb, square_crop, to_camera
+    from pipeline import Pipeline, imread_rgb, to_camera
     torch.set_num_threads(1)
     files, mirrored = job
     labels, dec = weights()
@@ -60,16 +91,8 @@ def work(job):
     for path, y in files:
         im = imread_rgb(path)
         cam = to_camera(im[:, ::-1] if mirrored else im)
-        box, _ = p.detect(cam)
-        if box is None:
-            out.append((y, none, none, 0))
-            continue
-        f = p.features(square_crop(cam, box))
-        q = [decide(k, *dec[k], f, none)[0] for k in ("CNN", "SVM")]
-        if set(q) & set(look.classes):
-            picked = look.pick(look.features(cam, box)[1])[0]
-            q = [picked if c in look.classes else c for c in q]
-        out.append((y, *q, 1))
+        hands = p.detect_all(cam)
+        out.append((y, *(read(p, dec, look, cam, k, none, hands)[0] for k in ("CNN", "SVM")), int(bool(hands))))
     return out
 
 

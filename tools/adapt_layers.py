@@ -5,7 +5,7 @@ adapt_layers.py - let the two decision layers (CNN and SVM, trained separately) 
     python tools/adapt_layers.py ... --write 1.0 0.3      # train on everything, write decision_weights.h
 
 The network that looks at the picture stays as it is. Every number is for a room the layers were NOT trained on.
-models/people_features.npz: what that network sees in thousands of other people (train.py --people ... --save).
+models/people_features.npz: what that network sees in thousands of other people (tools/train_wide.py).
 data/own_features.npz keeps the same for our photos (numbers, no photos) between runs.
 """
 import argparse
@@ -18,6 +18,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+from evaluate import feature_step
 from train_on_espressif import fit
 
 FLIP = np.array([0, 2, 1, 3, 4, 5])
@@ -27,10 +28,10 @@ _p = {}
 
 
 def varied(canvas, rng, mirror):
-    """96x96 out of the 176x176 canvas of prepare_crops.py, slightly moved, scaled and with other light"""
+    """96x96 out of the 176x176 canvas of hagrid_wide.py, slightly moved, scaled and with other light"""
     from pipeline import CLS_SIZE, CROP_SCALE
-    from prepare_crops import CANVAS, CANVAS_SCALE
-    s = CANVAS * CROP_SCALE / CANVAS_SCALE * rng.uniform(0.75, 1.1)
+    from hagrid_wide import CANVAS, WIDE_CANVAS
+    s = CANVAS * CROP_SCALE / WIDE_CANVAS * rng.uniform(0.75, 1.1)
     c = CANVAS / 2 + rng.uniform(-0.08, 0.08, 2) * s
     k = s / CLS_SIZE
     a = np.deg2rad(rng.uniform(-12, 12))
@@ -44,8 +45,8 @@ def work(job):
     """-> (kind, class, is a changed copy, hand found, int8 features)"""
     import torch
     from evaluate import weights
-    from pipeline import CLS_SIZE, CROP_SCALE, Pipeline, imread_rgb, square_crop, to_camera
-    from prepare_crops import CANVAS, CANVAS_SCALE, cut, do_tight
+    from hagrid_wide import board_crop, cut_wide, wide_photo
+    from pipeline import Pipeline, imread_rgb, square_crop, to_camera
     torch.set_num_threads(1)
     if not _p:
         _p["p"] = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", weights()[0])
@@ -55,10 +56,8 @@ def work(job):
     for n, kind, path, y, mirrored in job:
         rng = np.random.default_rng(n)
         if kind == CROPS:
-            canvas = do_tight((path, y, 0))[0][0]
-            s = round(CANVAS * CROP_SCALE / CANVAS_SCALE)
-            o = (CANVAS - s) // 2
-            c = cv2.resize(canvas[o:o + s, o:o + s], (CLS_SIZE, CLS_SIZE), interpolation=cv2.INTER_AREA)
+            canvas = wide_photo(imread_rgb(path))
+            c = board_crop(canvas)
         else:
             im = imread_rgb(path)
             cam = to_camera(im[:, ::-1] if mirrored else im)
@@ -67,8 +66,7 @@ def work(job):
                 out.append((kind, y, False, False, np.zeros(128, np.int8)))
                 continue
             c = square_crop(cam, box)
-            canvas = cut(cam, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2,
-                         max(box[2] - box[0], box[3] - box[1]) * CANVAS_SCALE)
+            canvas = cut_wide(cam, box)
         out.append((kind, y, False, True, feat(c)))
         if kind != EMPTY:
             out += [(kind, FLIP[y] if v % 2 else y, True, True, feat(varied(canvas, rng, v % 2 == 1))) for v in range(VARIANTS)]
@@ -130,7 +128,7 @@ def main():
         cache.parent.mkdir(exist_ok=True)
         np.savez_compressed(cache, **d)
     people = np.load(ROOT / "models/people_features.npz")
-    f, pf = d["f"].astype(np.float32) / 64, people["f"].astype(np.float32) / 64      # exponent -6
+    f, pf = d["f"].astype(np.float32) * feature_step(), people["f"].astype(np.float32) * feature_step()
     from espdl_sim import EspdlModel
     assert EspdlModel(ROOT / "models/gesture_cnn.espdl").exp["features"] == -6, "feature scale changed"
 

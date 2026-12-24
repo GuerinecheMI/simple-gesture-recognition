@@ -1,12 +1,12 @@
 /*
   gesture_cam - hand gesture recognition on an ESP32-S3 with an OV2640 camera
 
-  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> second look (like / left / right)
-                 -> debounced gesture
+  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> second look if unsure
+                 -> 3 of 5 frames agree -> gesture
 
   Serial, 115200 baud:
     FRAME  one line per frame, both decision layers side by side
-    GESTURE <name>   once, when a gesture has been stable for STABLE_FRAMES
+    GESTURE <name>   once, when 3 of the last 5 frames show it
   Send 'c' or 's' to switch the deciding layer to CNN or SVM.
 
   Board: ESP32S3 Dev Module, PSRAM "OPI PSRAM", Partition "Custom" (partitions.csv
@@ -22,7 +22,6 @@
 
 DecisionLayer decisionLayer = DECISION_CNN;   // starting layer
 
-#define STABLE_FRAMES 3
 #define HMIRROR       0      // set to 1 if indexleft / indexright come out swapped
 #define VFLIP         0      // set to 1 if the camera is mounted upside down
 #define PRINT_FRAMES  1
@@ -57,6 +56,8 @@ public:
 HandDetector *detector = nullptr;
 GestureCNN cnn;
 SecondLook *look = nullptr;
+GestureReader *reader = nullptr;
+GestureVote vote;
 bool ready = false;
 
 static bool initCamera() {
@@ -98,6 +99,7 @@ void setup() {
   detector = new HandDetector(hand_detect_espdl);
   look = new SecondLook;
   if (!look->load(second_look_espdl)) { out.println("ERR second look: wrong model or not enough PSRAM"); return; }
+  reader = new GestureReader(*detector, cnn, *look);
   if (!initCamera()) return;
   ready = true;
   out.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
@@ -114,44 +116,21 @@ void loop() {
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) { out.println("ERR no frame"); delay(100); return; }
 
-  uint32_t t0 = millis();
-  auto &hands = detector->detect(fb->buf, fb->width, fb->height);   // best hand first
-  uint32_t tDet = millis() - t0;
-  if (!detector->hasMemory()) out.println("ERR not enough PSRAM for the hand detector");
-
-  int cls = CLASS_NONE;
-  if (!hands.empty()) {
-    float f[NUM_FEATURES], pCnn, sSvm;
-    t0 = millis();
-    cnn.run(fb->buf, fb->width, fb->height, hands.front().box.data(), f);
-    uint32_t tCnn = millis() - t0;
-    int byCnn = decide(DECISION_CNN, f, &pCnn), bySvm = decide(DECISION_SVM, f, &sSvm);
-    t0 = millis();
-    if (SecondLook::wants(byCnn) || SecondLook::wants(bySvm)) {
-      int picked = look->run(fb->buf, fb->width, fb->height, hands.front().box.data());
-      if (SecondLook::wants(byCnn)) byCnn = picked;
-      if (SecondLook::wants(bySvm)) bySvm = picked;
-    }
-    uint32_t tLook = millis() - t0;
-    cls = decisionLayer == DECISION_SVM ? bySvm : byCnn;
-#if PRINT_FRAMES
-    const auto &b = hands.front().box;
-    out.printf("FRAME hand %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u+%u ms\n", hands.front().score,
-                  b[0], b[1], b[2], b[3], LABELS[byCnn], pCnn, LABELS[bySvm], sSvm, (unsigned)tDet, (unsigned)tCnn, (unsigned)tLook);
-#endif
-  }
+  const Reading r = reader->read(fb->buf, fb->width, fb->height, decisionLayer);
   esp_camera_fb_return(fb);
-
-  static int last = CLASS_NONE, stable = 0, sent = CLASS_NONE;
-  stable = cls == last ? stable + 1 : 1;
-  last = cls;
-  if (stable >= STABLE_FRAMES && cls != sent) {
-    sent = cls;
-    if (cls != CLASS_NONE) {
-      out.printf("GESTURE %s\n", LABELS[cls]);
-#if USE_SERIAL2
-      Serial2.println(LABELS[cls]);
+  if (!detector->hasMemory()) out.println("ERR not enough PSRAM for the hand detector");
+#if PRINT_FRAMES
+  if (r.hand)
+    out.printf("FRAME %s %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u+%u ms\n", r.held ? "held" : "hand", r.score,
+               r.box[0], r.box[1], r.box[2], r.box[3], LABELS[r.cls[0]], r.conf[0], LABELS[r.cls[1]], r.conf[1],
+               (unsigned)r.msDetect, (unsigned)r.msCnn, (unsigned)r.msLook);
 #endif
-    }
+
+  const int gesture = vote.add(r.cls[decisionLayer]);
+  if (gesture != CLASS_NONE) {
+    out.printf("GESTURE %s\n", LABELS[gesture]);
+#if USE_SERIAL2
+    Serial2.println(LABELS[gesture]);
+#endif
   }
 }

@@ -99,8 +99,8 @@ def by_id(rows):
 
 
 def compare(d, names, raws, forced, p, look, dec, labels, check):
-    from evaluate import decide
-    from pipeline import DET_THR, from_rgb565, level, square_crop
+    from evaluate import decide, read, wants_look
+    from pipeline import DET_THR, MAX_HANDS, from_rgb565, level, square_crop
     none = labels.index("none")
 
     def cnn(kind, i, what, cam, box):
@@ -115,13 +115,14 @@ def compare(d, names, raws, forced, p, look, dec, labels, check):
         check("CNN features (128 values)", what, same,
               f"{(g != f).sum()} differ, largest {np.abs(g - f).max():.6f}" if g.shape == f.shape else "missing")
         r = by_id(d.get(f"{kind}_DECIDE")).get(i, ["missing", "nan", "missing", "nan"])
-        final = []
+        final, again = [], []
         for k, layer in enumerate(("CNN", "SVM")):
             c, conf = decide(layer, *dec[layer], f, none)
             check(f"{layer} decision (label, value within 1e-5)", what,
                   r[2 * k] == labels[c] and abs(float(r[2 * k + 1]) - conf) < 1e-5,
                   f"firmware {r[2 * k]} {r[2 * k + 1]}, python {labels[c]} {conf:.6f}")
             final.append(c)
+            again.append(wants_look(layer, *dec[layer], f, look))
         x, f = look.features(cam, box)
         picked, s = look.pick(f)
         v = by_id(d.get(f"{kind}_LOOK")).get(i, ["missing"] * 8)
@@ -131,14 +132,15 @@ def compare(d, names, raws, forced, p, look, dec, labels, check):
         # 5120 float additions on the board against double here
         check("second look: choice and scores within 1e-3", what, v[2] == labels[picked] and
               np.abs(np.array(v[3:-2], float) - s).max() < 1e-3, f"firmware {v[2:-2]}, python {labels[picked]} {s.round(4)}")
-        want = [labels[picked if c in look.classes else c] for c in final]
+        want = [labels[picked if a else c] for c, a in zip(final, again)]
         check("final answer (CNN and SVM)", what, v[-2:] == want, f"firmware {v[-2:]}, python {want}")
         return [v[-2], r[1], v[-1], r[3]]
 
     for i, (name, raw) in enumerate(zip(names, raws)):
         cam = from_rgb565(raw)
         check("frame bytes (CRC)", name, by_id(d.get("FRAME")).get(i) == [f"{zlib.crc32(raw):08x}"], "corrupted in flash")
-        box, score = p.detect(cam)
+        hands = p.detect_all(cam)
+        box, score = hands[0] if hands else (None, p.top)
         if name == "threshold":
             check("threshold frame sits on the rounding edge", name, box is not None and score < DET_THR,
                   f"python score {score:.6f}: retune it in sim_frames.py")
@@ -150,6 +152,16 @@ def compare(d, names, raws, forced, p, look, dec, labels, check):
         py = ["none"] if box is None else [f"{score:.6f}", *map(str, box)]
         same = r == py or len(r) == len(py) == 5 and r[1:] == py[1:] and abs(float(r[0]) - score) < 2e-6
         check("detector result (box, score)", name, same, f"firmware {' '.join(r)}, python {' '.join(py)}")
+        for k, (b, s) in enumerate(hands[:MAX_HANDS]):
+            h = by_id(d.get("HAND")).get(100 * i + k, ["missing"])
+            check("every hand found (up to 3 boxes, score)", name, h[1:] == [*map(str, b)] and abs(float(h[0]) - s) < 2e-6,
+                  f"hand {k}: firmware {' '.join(h)}, python {s:.6f} {b}")
+        want = []
+        for layer in ("CNN", "SVM"):
+            c, b = read(p, dec, look, cam, layer, none, hands)
+            want += [labels[c], *map(str, b or [0] * 4)]
+        got = by_id(d.get("READ")).get(i, ["missing"])
+        check("whole frame, first hand with a gesture (CNN and SVM)", name, got == want, f"firmware {got}, python {want}")
         line = f"  {name:18s} firmware: {' '.join(r)}"
         if len(r) == 5:                       # crop and CNN are judged on the firmware's own box
             v = cnn("DET", i, name, cam, [int(x) for x in r[1:]])
@@ -246,7 +258,7 @@ def main():
         check("no crash, run completed", f"run {k}", "DONE" in d and not CRASH.search(r.result()), r.result()[-400:])
         check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
         compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, look, dec, labels, check)
-        answers.update({batches[k][i]: r[-2:] for i, r in by_id(d.get("DET_LOOK")).items()})
+        answers.update({batches[k][i]: (r[0], r[5]) for i, r in by_id(d.get("READ")).items()})
         if k == 0 and a.soak:
             soak(d, a.soak, check)
     if a.photos:

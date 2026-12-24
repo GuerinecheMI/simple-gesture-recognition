@@ -26,18 +26,15 @@ def work(job):
     """-> (kind, class, hand found, features, features of the mirrored crop)"""
     import torch
     from evaluate import weights
-    from pipeline import CLS_SIZE, CROP_SCALE, Pipeline, imread_rgb, square_crop, to_camera
-    from prepare_crops import CANVAS, CANVAS_SCALE, do_tight
+    from hagrid_wide import board_crop, wide_photo
+    from pipeline import Pipeline, imread_rgb, square_crop, to_camera
     torch.set_num_threads(1)
     if not _p:
         _p["p"] = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", weights()[0])
     p, out = _p["p"], []
     for kind, path, y, mirrored in job:
         if kind == CROPS:                       # same surroundings as in training: the photo ends at 1.25 x the hand
-            c = do_tight((path, y, 0))[0][0]
-            s = round(CANVAS * CROP_SCALE / CANVAS_SCALE)
-            o = (CANVAS - s) // 2
-            c = cv2.resize(c[o:o + s, o:o + s], (CLS_SIZE, CLS_SIZE), interpolation=cv2.INTER_AREA)
+            c = board_crop(wide_photo(imread_rgb(path)))
         else:
             im = imread_rgb(path)
             cam = to_camera(im[:, ::-1] if mirrored else im)
