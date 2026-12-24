@@ -34,6 +34,16 @@ def from_rgb565(raw, w=320, h=240):
     return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
 
 
+def smooth(im):
+    """1 4 6 4 1 both ways, edges repeated: HandDetector::detect() in pipeline.h"""
+    k = (1, 4, 6, 4, 1)
+    h, w = im.shape[:2]
+    p = np.pad(im.astype(np.int32), ((0, 0), (2, 2), (0, 0)), "edge")
+    p = sum(v * p[:, i:i + w] for i, v in enumerate(k))
+    p = np.pad(p, ((2, 2), (0, 0), (0, 0)), "edge")
+    return ((sum(v * p[i:i + h] for i, v in enumerate(k)) + 128) >> 8).astype(np.uint8)
+
+
 def letterbox(im):
     """esp-dl ImagePreprocessor: nearest-neighbour, centred, grey 114 border"""
     h, w = im.shape[:2]
@@ -111,7 +121,7 @@ class Pipeline:
 
     def detect(self, cam):
         """best hand as ([x0, y0, x1, y1], score), or (None, best score)"""
-        lb, (sx, sy, bx, by) = letterbox(cam)
+        lb, (sx, sy, bx, by) = letterbox(smooth(cam))
         self.raw = self.det.run_int(self.det.quantize(torch.from_numpy(lb / 255.0).permute(2, 0, 1)[None]))
         o = {k: v * 2.0 ** self.det.exp[k] for k, v in self.raw.items()}
         best, box, top = -1.0, None, 0.0      # top: best score that was rejected

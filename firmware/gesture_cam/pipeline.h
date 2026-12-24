@@ -28,22 +28,27 @@ public:
         m_model, m_image_preprocessor, DET_SCORE_THR, 0.5f, 10, {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}});
   }
   // frame = RGB565, high byte first. Widened here with the high bits repeated: esp-dl's own conversion fills
-  // zeros, which darkens the picture and loses hands. Best hand first; empty if none, or if hasMemory() is false.
+  // zeros, which darkens the picture and loses hands. Smoothed as well (1 4 6 4 1 both ways): the detector picks single
+  // pixels, so with the noise of a small camera it hardly finds a hand otherwise.
+  // Best hand first; empty if none, or if hasMemory() is false.
   std::list<dl::detect::result_t> &detect(const uint8_t *frame, int W, int H) {
     static std::list<dl::detect::result_t> none;
     if (m_size != W * H) {
       heap_caps_free(m_rgb);
+      heap_caps_free(m_lines);
       m_rgb = (uint8_t *)heap_caps_aligned_alloc(16, W * H * 3, MALLOC_CAP_SPIRAM);
-      m_size = m_rgb ? W * H : 0;
+      m_lines = (uint16_t *)heap_caps_malloc(5 * W * 3 * sizeof(uint16_t), MALLOC_CAP_DEFAULT);
+      m_size = m_rgb && m_lines ? W * H : 0;
     }
-    if (!m_rgb) return none;
-    uint8_t *d = m_rgb;
-    for (int i = 0; i < W * H; i++, frame += 2) {
-      uint16_t v = ((uint16_t)frame[0] << 8) | frame[1];
-      uint8_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
-      *d++ = (r << 3) | (r >> 2);
-      *d++ = (g << 2) | (g >> 4);
-      *d++ = (b << 3) | (b >> 2);
+    if (!m_size) return none;
+    const int N = W * 3;
+    for (int y = -2, next = 0; y < H; y++) {       // next = first line not yet smoothed sideways
+      for (; next <= y + 2 && next < H; next++) smoothLine(frame + (size_t)next * W * 2, W, m_lines + (next % 5) * N);
+      if (y < 0) continue;
+      const uint16_t *l[5];
+      for (int i = 0; i < 5; i++) l[i] = m_lines + (std::min(std::max(y + i - 2, 0), H - 1) % 5) * N;
+      uint8_t *d = m_rgb + (size_t)y * N;
+      for (int i = 0; i < N; i++) d[i] = (l[0][i] + 4 * l[1][i] + 6 * l[2][i] + 4 * l[3][i] + l[4][i] + 128) >> 8;
     }
     dl::image::img_t img = {};
     img.data = m_rgb;
@@ -52,10 +57,27 @@ public:
     img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB888;
     return run(img);
   }
-  bool hasMemory() const { return m_rgb; }   // valid after detect()
+  bool hasMemory() const { return m_size; }   // valid after detect()
 
 private:
+  // One line widened to 8 bits and smoothed sideways, times 16; the edge pixels are repeated
+  static void smoothLine(const uint8_t *p, int W, uint16_t *d) {
+    uint8_t w[5][3];
+    auto wide = [&](int x, uint8_t *o) {
+      const uint8_t *q = p + 2 * std::min(std::max(x, 0), W - 1);
+      const uint16_t v = ((uint16_t)q[0] << 8) | q[1];
+      const uint8_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
+      o[0] = (r << 3) | (r >> 2), o[1] = (g << 2) | (g >> 4), o[2] = (b << 3) | (b >> 2);
+    };
+    for (int i = 0; i < 4; i++) wide(i - 2, w[i]);
+    for (int x = 0; x < W; x++) {
+      wide(x + 2, w[(x + 4) % 5]);
+      const uint8_t *a = w[x % 5], *b = w[(x + 1) % 5], *c = w[(x + 2) % 5], *e = w[(x + 3) % 5], *f = w[(x + 4) % 5];
+      for (int k = 0; k < 3; k++) *d++ = a[k] + 4 * b[k] + 6 * c[k] + 4 * e[k] + f[k];
+    }
+  }
   uint8_t *m_rgb = nullptr;
+  uint16_t *m_lines = nullptr;
   int m_size = 0;
 };
 

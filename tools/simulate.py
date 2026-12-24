@@ -37,11 +37,11 @@ def build(cli, sketch):
                     f"compiler.cpp.extra_flags=-I{FW / 'gesture_cam'}", str(FW / sketch)], check=True)
 
 
-def qemu(exe, sketch, name, until, timeout, extra=b""):
+def qemu(exe, sketch, name, until, timeout, extra=b"", folder=None):
     """boot a sketch with extra bytes at FRAMES_ADDR; returns the serial output"""
-    app = (OUT / sketch / f"{sketch}.ino.bin").stat().st_size
+    app = (OUT / (folder or sketch) / f"{sketch}.ino.bin").stat().st_size
     assert 0x10000 + app <= FRAMES_ADDR, "the app reaches into the test frames: raise FRAMES_ADDR here and in sim_test.ino"
-    flash = bytearray((OUT / sketch / f"{sketch}.ino.merged.bin").read_bytes()[:FRAMES_ADDR])
+    flash = bytearray((OUT / (folder or sketch) / f"{sketch}.ino.merged.bin").read_bytes()[:FRAMES_ADDR])
     flash += b"\xff" * (FRAMES_ADDR - len(flash)) + extra
     flash += b"\xff" * (FLASH_SIZE - len(flash))
     img, log = OUT / f"{name}.bin", OUT / f"{name}.log"

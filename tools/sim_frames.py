@@ -63,7 +63,7 @@ def frames():
     for s in (10, 20, 40, 60, 90):
         f[f"noisy{s}"] = np.clip(base + rng.normal(0, s, base.shape), 0, 255).astype(np.uint8)
     f["dark"] = (base * 0.12).astype(np.uint8)
-    f["threshold"] = paste([("five", 38, 80, 40)])    # best score 0.148: below 0.15, but the int8 threshold rounds down to it
+    f["threshold"] = paste([("five", 34, 80, 40)])    # best score 0.148: below 0.15, but the int8 threshold rounds down to it
     return f
 
 
