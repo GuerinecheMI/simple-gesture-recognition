@@ -5,6 +5,7 @@ simulate.py - run the real firmware code in Espressif's QEMU and compare it with
     python tools/simulate.py --no-build          # reuse build/sim
     python tools/simulate.py --soak 20           # longer memory test
     python tools/simulate.py --pio               # the same with PlatformIO's build (platformio.ini) instead of arduino-cli's
+    python tools/simulate.py --camera-look       # clean pictures and the same with an OV2640-like look (camera_look.py)
     python tools/simulate.py --photos DIR        # feed photos as camera frames: DIR/<class>/*.jpg (or png)
 
 tools/setup_sim.sh installs what this needs (Linux x86_64) in build/simtools. QEMU must have tools/qemu-esp32s3.patch:
@@ -220,6 +221,8 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--soak", type=int, default=4, metavar="PASSES", help="memory test: passes over the first 27 frames")
     ap.add_argument("--photos", metavar="DIR", help="use these photos as camera frames")
+    ap.add_argument("--camera-look", action="store_true", help="add an OV2640-like version of every picture; without "
+                    "--photos it uses the six pictures of sim_pictures.py")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per QEMU run")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -229,17 +232,25 @@ def main():
         for s in ("sim_test", "gesture_cam"):
             build(a.cli, s)
 
+    from camera_look import LOOKS, with_looks
     from evaluate import second_look, weights
     from pipeline import Pipeline
     from sim_frames import FORCED, frames, rgb565
+    from sim_pictures import pictures
     labels, dec = weights()
     look = second_look()
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
-    fr = {n: rgb565(im) for n, im in (photos(Path(a.photos)) if a.photos else frames()).items()}
+    if a.photos:
+        ims = photos(Path(a.photos))
+    elif a.camera_look:
+        ims = {f"{n}/hands.png": im for n, im in pictures().items()}
+    else:
+        ims = frames()
+    fr = {n: rgb565(im) for n, im in (with_looks(ims) if a.camera_look else ims).items()}
     names = list(fr)
     batches = [names[i:i + PER_RUN] for i in range(0, len(names), PER_RUN)]
     # the forced boxes run in the batch that holds their frame, the memory test in the batch with most hands
-    forced = [[(b.index(n), box) for n, box in FORCED if n in b and not a.photos] for b in batches]
+    forced = [[(b.index(n), box) for n, box in FORCED if n in b and not (a.photos or a.camera_look)] for b in batches]
 
     def image(k):
         head = struct.pack("<4s3Ii", b"SIMF", len(batches[k]), len(forced[k]), 0 if k else a.soak, p.cls.exp["input"])
@@ -260,8 +271,11 @@ def main():
         answers.update({batches[k][i]: r[-2:] for i, r in by_id(d.get("DET_LOOK")).items()})
         if k == 0 and a.soak:
             soak(d, a.soak, check)
-    if a.photos:
-        tally(names, answers, labels)
+    if a.photos or a.camera_look:
+        for look in ("clean", *LOOKS) if a.camera_look else (None,):
+            if look:
+                print(f"\n===== {look} =====")
+            tally([n for n in names if not look or look == (n.split("~") + ["clean"])[1]], answers, labels)
     log = cam.result()
     print("\ngesture_cam without a camera:")
     print("\n".join("  " + x for x in log.splitlines() if re.search(r"SELFTEST|ERR|camera|READY", x)))
