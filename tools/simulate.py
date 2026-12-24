@@ -4,6 +4,7 @@ simulate.py - run the real firmware code in Espressif's QEMU and compare it with
     python tools/simulate.py                     # build, run, compare; exit code 1 on any difference
     python tools/simulate.py --no-build          # reuse build/sim
     python tools/simulate.py --soak 20           # longer memory test
+    python tools/simulate.py --pio               # the same with PlatformIO's build (platformio.ini) instead of arduino-cli's
     python tools/simulate.py --photos DIR        # feed photos as camera frames: DIR/<class>/*.jpg (or png)
 
 tools/setup_sim.sh installs what this needs (Linux x86_64) in build/simtools. QEMU must have tools/qemu-esp32s3.patch:
@@ -37,11 +38,18 @@ def build(cli, sketch):
                     f"compiler.cpp.extra_flags=-I{FW / 'gesture_cam'}", str(FW / sketch)], check=True)
 
 
-def qemu(exe, sketch, name, until, timeout, extra=b""):
-    """boot a sketch with extra bytes at FRAMES_ADDR; returns the serial output"""
-    app = (OUT / sketch / f"{sketch}.ino.bin").stat().st_size
+def built(sketch, pio):
+    """(app, whole flash image) of a sketch"""
+    if pio:
+        return tuple(ROOT / ".pio/build" / sketch / f for f in ("firmware.bin", "firmware.merged.bin"))
+    return tuple(OUT / sketch / f"{sketch}.ino{f}" for f in (".bin", ".merged.bin"))
+
+
+def qemu(exe, files, name, until, timeout, extra=b""):
+    """boot a sketch, files from built(), with extra bytes at FRAMES_ADDR; returns the serial output"""
+    app = files[0].stat().st_size
     assert 0x10000 + app <= FRAMES_ADDR, "the app reaches into the test frames: raise FRAMES_ADDR here and in sim_test.ino"
-    flash = bytearray((OUT / sketch / f"{sketch}.ino.merged.bin").read_bytes()[:FRAMES_ADDR])
+    flash = bytearray(files[1].read_bytes()[:FRAMES_ADDR])
     flash += b"\xff" * (FRAMES_ADDR - len(flash)) + extra
     flash += b"\xff" * (FLASH_SIZE - len(flash))
     img, log = OUT / f"{name}.bin", OUT / f"{name}.log"
@@ -208,13 +216,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli", default=str(SIMTOOLS / "arduino-cli"))
     ap.add_argument("--qemu", default=str(SIMTOOLS / "qemu-system-xtensa"))
+    ap.add_argument("--pio", nargs="?", const="pio", metavar="EXE", help="build with PlatformIO (default command: pio)")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--soak", type=int, default=4, metavar="PASSES", help="memory test: passes over the first 27 frames")
     ap.add_argument("--photos", metavar="DIR", help="use these photos as camera frames")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per QEMU run")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    if not a.no_build:
+    if not a.no_build and a.pio:
+        subprocess.run([a.pio, "run", "-e", "sim_test", "-e", "gesture_cam"], cwd=ROOT, check=True)
+    elif not a.no_build:
         for s in ("sim_test", "gesture_cam"):
             build(a.cli, s)
 
@@ -237,8 +248,8 @@ def main():
 
     check, answers = Check(), {}
     with ThreadPoolExecutor(4) as ex:
-        cam = ex.submit(qemu, a.qemu, "gesture_cam", "gesture_cam", "ERR|READY", 180)
-        runs = [ex.submit(qemu, a.qemu, "sim_test", f"sim_test_{k}", "SIM DONE|SIM ERR", a.timeout, image(k))
+        cam = ex.submit(qemu, a.qemu, built("gesture_cam", a.pio), "gesture_cam", "ERR|READY", 180)
+        runs = [ex.submit(qemu, a.qemu, built("sim_test", a.pio), f"sim_test_{k}", "SIM DONE|SIM ERR", a.timeout, image(k))
                 for k in range(len(batches))]
     for k, r in enumerate(runs):
         d = parse(r.result())

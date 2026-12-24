@@ -12,7 +12,7 @@
 
 👍 `like` · 👎 `dislike` · ✋ `stop` · 👈 👉 `indexleft` `indexright`
 
-[Flash it](#-flash-it) · [How it works](#-how-it-works) · [Results](#-results) · [How we got here](docs/ITERATIONS.md) · [Simulate](#-simulate-it-without-a-board) · [Retrain](#-retrain)
+[Flash it](#-flash-it) · [How it works](#-how-it-works) · [Results](#-results) · [How we got here](docs/ITERATIONS.md) · [Simulate](#-simulate-it-without-a-board) · [VS Code](#-vs-code-and-platformio) · [Retrain](#-retrain)
 
 </div>
 
@@ -51,6 +51,8 @@ Install the `espdlx` library (1.2.0), open `firmware/gesture_cam/gesture_cam.ino
 
 Messages appear on both the UART port and the S3's native USB port, so either cable works.
 </details>
+
+**With VS Code instead:** see [VS Code and PlatformIO](#-vs-code-and-platformio).
 
 <details>
 <summary><b>Something is wrong</b></summary>
@@ -142,6 +144,45 @@ build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/
 It can also run on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
 </details>
 
+## 🧩 VS Code and PlatformIO
+
+1. Install [VS Code](https://code.visualstudio.com) and its **PlatformIO IDE** extension.
+2. *File > Open Folder* and choose this folder. The first build downloads the ESP32 tools, so it takes a while.
+3. At the bottom of the window, pick the environment, then click:
+
+| Environment | What it is |
+|---|---|
+| `gesture_cam` | the real firmware |
+| `sim_test` | the same recognition on six stored pictures, no camera needed |
+
+| Button | Does | In a terminal |
+|---|---|---|
+| ✓ | Build | `pio run -e gesture_cam` |
+| → | Flash the board | `pio run -e gesture_cam -t upload` |
+| 🔌 | Serial monitor | `pio device monitor` |
+
+`platformio.ini` uses the same core (3.3.12), library (espdlx 1.2.0) and memory settings as the Arduino build. The sketches
+in `firmware/` are not copied or changed.
+
+**Simulate in VS Code (Wokwi).** Install the **Wokwi Simulator** extension and request its free licence
+(<kbd>F1</kbd> > *Wokwi: Request a New License*). Build `sim_test`, then <kbd>F1</kbd> > *Wokwi: Start Simulator*. Every
+picture with a hand gives a line that ends with two answers, first the CNN's, then the SVM's:
+
+```
+SIM DET_LOOK 0 ... like like
+```
+
+The pictures are, from 0 to 5: like, dislike, stop, indexleft, indexright, none. They were picked because they are
+recognised, so they say nothing about accuracy (`tools/sim_pictures.py`).
+
+> [!WARNING]
+> **Wokwi is not tested yet.** The same file runs in Espressif's QEMU. The neural networks use special
+> ESP32-S3 instructions; Wokwi [added some of them](https://github.com/wokwi/wokwi-features/issues/988), but nobody has
+> checked that all of ours are there. An `IllegalInstruction` error would mean one is missing. Wokwi has no OV2640 camera
+> as far as we know, so `gesture_cam` should stop at `ERR camera init`.
+
+On Linux, `tools/simulate.py --pio` runs all the checks above on PlatformIO's build.
+
 ## 🔁 Retrain
 
 Our photos are not in this repository. You need Python with `torch onnx esp-ppq scikit-learn opencv-python`, photos in
@@ -174,6 +215,8 @@ Then compile and upload. More photos from new rooms, above all of pointing left 
 |---|---|
 | `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
+| `platformio.ini`, `pio` | the same two sketches for PlatformIO |
+| `wokwi.toml`, `diagram.json` | the Wokwi simulator |
 | `models` | the three INT8 networks |
 | `tools` | training, testing, emulator |
 | `release` | firmware ready to flash |

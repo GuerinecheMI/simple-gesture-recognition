@@ -1,0 +1,5 @@
+# Wokwi for VS Code: build the sim_test environment in PlatformIO first, then F1 > "Wokwi: Start Simulator"
+[wokwi]
+version = 1
+firmware = '.pio/build/sim_test/firmware.merged.bin'
+elf = '.pio/build/sim_test/firmware.elf'
