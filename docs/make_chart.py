@@ -1,4 +1,4 @@
-"""Draws docs/accuracy.svg. The numbers are those of docs/ITERATIONS.md."""
+"""Draws docs/accuracy.svg. The numbers are those of docs/DEVELOPMENT.md."""
 from pathlib import Path
 
 ROWS = [("1  First CNN", 30, 7), ("2  Same light and contrast for every crop", 54, 40),

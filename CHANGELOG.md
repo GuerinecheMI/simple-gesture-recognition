@@ -1,21 +1,23 @@
-# Versions
+# Changelog
 
-"New room" is a room left out of training: right answers on hand crops / full camera frames, all five gestures.
-Details and the attempts in between: [docs/ITERATIONS.md](docs/ITERATIONS.md).
+"New room" denotes a room excluded from training: correct answers on hand crops / full camera frames, all five gestures.
+The complete history is described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-## Next (branch `platformio`, never run on a board)
-- Both cores share the work: an estimated 7 answers per second instead of 4 to 7, with the same answers
-- `SPEED` and `REACTION` on the serial port show the real speed
-- Builds with PlatformIO in VS Code; files for the Wokwi simulator (untested)
-- Tests with an approximate OV2640 look, and a live test with moving hands in the emulator
+## Unreleased
+Verified in the emulator only.
+- The work is shared by both processor cores: an estimated 7 answers per second, with unchanged answers
+- `SPEED` and `REACTION` messages show the measured speed on the serial port
+- PlatformIO build for Visual Studio Code; configuration for the Wokwi simulator (untested)
+- Tests with an imitated OV2640 picture, and a live test with moving hands
+- Repository renamed to `esp32-s3-gesture-recognition`; documentation rewritten and extended
 
 ## 1.0
 **New room: 87% / 74%**
-- CNN trained on 18,972 public crops of 4,324 people, final CNN and SVM layers also on our own photos
+- CNN trained on 18,972 public crops of 4,324 people, final CNN and SVM layers also on the project's own photos
 - Second look: Espressif's gesture network decides between like, left and right
 - App of 3.5 MB with its own partition table for 8 MB flash
 - Emulator: second QEMU bug fixed, photos can be fed as camera frames
-- New README and the story of every iteration
+- New README and a record of every iteration
 
 ## 0.3
 **New room: 54% / 40%** (full frames: only where a hand was found)
