@@ -9,7 +9,7 @@ Verified in the emulator only.
 - `SPEED` and `REACTION` messages show the measured speed on the serial port
 - PlatformIO build for Visual Studio Code; configuration for the Wokwi simulator (untested)
 - Tests with an imitated OV2640 picture, and a live test with moving hands
-- Repository renamed to `esp32-s3-gesture-recognition`; documentation rewritten and extended
+- Project name `esp32-s3-gesture-recognition`; documentation rewritten and extended
 
 ## 1.0
 **New room: 87% / 74%**
