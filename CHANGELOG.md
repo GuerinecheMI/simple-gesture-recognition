@@ -3,6 +3,16 @@
 "New room" is a room left out of training: right answers on hand crops / full camera frames, all five gestures.
 Details and the attempts in between: [docs/ITERATIONS.md](docs/ITERATIONS.md).
 
+## 1.3
+**8 instead of 2 frames per second** in the emulator at chip speed. Our own photos: not measured yet
+- New small CNN: 17 instead of 193 ms. Every layer's weights fit into the chip's data cache. It learned from the CNN of 1.2
+- Hand detector: 94 instead of 283 ms. No grey bars around the picture, intermediate results in fast memory, both cores,
+  smoothing and shrinking in one step
+- No second look any more: it took 248 ms and hardly ever had a say
+- At most 185 ms per frame, a third camera buffer, serial output that no longer holds up the picture
+- Prints its speed every 5 seconds
+- The emulator can run at the speed of the real chip, checked against Espressif's measurements
+
 ## 1.2
 **In the emulator, people it has never seen: 91% in bright light, 88% indoors.** Our own photos: not measured yet
 - The CNN sees 1.8 instead of 1.4 times the hand box, so the pointing finger is in the picture. Trained on 38,813

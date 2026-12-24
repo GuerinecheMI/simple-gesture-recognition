@@ -1,11 +1,12 @@
 /*
   gesture_cam - hand gesture recognition on an ESP32-S3 with an OV2640 camera
 
-  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision -> second look if unsure
+  camera 320x240 -> hand detector -> crop -> CNN -> CNN or SVM decision
                  -> 3 of 5 frames agree -> gesture
 
   Serial, 115200 baud:
     FRAME  one line per frame, both decision layers side by side
+    SPEED  frames per second and the slowest frame, every 5 seconds
     GESTURE <name>   once, when 3 of the last 5 frames show it
   Send 'c' or 's' to switch the deciding layer to CNN or SVM.
 
@@ -18,7 +19,6 @@
 #include "pipeline.h"
 #include "model_gesture_cnn.h"
 #include "model_hand_detect.h"
-#include "model_second_look.h"
 
 DecisionLayer decisionLayer = DECISION_CNN;   // starting layer
 
@@ -41,6 +41,7 @@ HWCDC usbPort;
 class BothPorts : public Print {
 public:
   void begin(unsigned long baud) {
+    Serial0.setTxBufferSize(2048);   // otherwise every line holds up the picture for 10 ms
     Serial0.begin(baud);
     usbPort.begin(baud);
     usbPort.setTxTimeoutMs(0);   // never wait for a USB port nobody is reading
@@ -55,7 +56,6 @@ public:
 
 HandDetector *detector = nullptr;
 GestureCNN cnn;
-SecondLook *look = nullptr;
 GestureReader *reader = nullptr;
 GestureVote vote;
 bool ready = false;
@@ -73,7 +73,7 @@ static bool initCamera() {
   c.xclk_freq_hz = 10000000;
   c.pixel_format = PIXFORMAT_RGB565;
   c.frame_size = FRAMESIZE_QVGA;
-  c.fb_count = 2;
+  c.fb_count = 3;            // one for the app, one waiting, one being filled: with 2 the camera has to pause
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;
   esp_err_t err = esp_camera_init(&c);
@@ -94,15 +94,14 @@ void setup() {
   Serial2.begin(SERIAL2_BAUD, SERIAL_8N1, SERIAL2_RX, SERIAL2_TX);
 #endif
   if (!psramFound()) { out.println("ERR no PSRAM: set Tools > PSRAM > OPI PSRAM"); return; }
+  detector = new HandDetector(hand_detect_espdl);      // first: it needs the largest piece of fast memory
+  if (!detector->ok()) { out.println("ERR hand detector: not enough memory"); return; }
   if (!cnn.load(gesture_cnn_espdl)) { out.println("ERR gesture model does not match decision_weights.h"); return; }
   out.println(cnn.selfTest() ? "SELFTEST PASS" : "SELFTEST FAIL");
-  detector = new HandDetector(hand_detect_espdl);
-  look = new SecondLook;
-  if (!look->load(second_look_espdl)) { out.println("ERR second look: wrong model or not enough PSRAM"); return; }
-  reader = new GestureReader(*detector, cnn, *look);
+  reader = new GestureReader(*detector, cnn);
   if (!initCamera()) return;
   ready = true;
-  out.printf("READY, free PSRAM %u\n", (unsigned)ESP.getFreePsram());
+  out.printf("READY, free PSRAM %u, hand detector in %s memory\n", (unsigned)ESP.getFreePsram(), detector->fast() ? "fast" : "SLOW");
 }
 
 void loop() {
@@ -118,13 +117,24 @@ void loop() {
 
   const Reading r = reader->read(fb->buf, fb->width, fb->height, decisionLayer);
   esp_camera_fb_return(fb);
-  if (!detector->hasMemory()) out.println("ERR not enough PSRAM for the hand detector");
 #if PRINT_FRAMES
   if (r.hand)
-    out.printf("FRAME %s %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u+%u ms\n", r.held ? "held" : "hand", r.score,
+    out.printf("FRAME %s %.2f [%d %d %d %d] | cnn %s %.2f | svm %s %+.2f | %u+%u ms\n", r.held ? "held" : "hand", r.score,
                r.box[0], r.box[1], r.box[2], r.box[3], LABELS[r.cls[0]], r.conf[0], LABELS[r.cls[1]], r.conf[1],
-               (unsigned)r.msDetect, (unsigned)r.msCnn, (unsigned)r.msLook);
+               (unsigned)r.msDetect, (unsigned)r.msCnn);
 #endif
+
+  // How fast it really is, every 5 seconds
+  static uint32_t since = millis(), last = since, frames = 0, slowest = 0;
+  const uint32_t now = millis();
+  frames++;
+  slowest = std::max(slowest, now - last);
+  last = now;
+  if (now - since >= 5000) {
+    out.printf("SPEED %.1f fps, slowest frame %u ms\n", frames * 1000.0f / (now - since), (unsigned)slowest);
+    since = now;
+    frames = slowest = 0;
+  }
 
   const int gesture = vote.add(r.cls[decisionLayer]);
   if (gesture != CLASS_NONE) {

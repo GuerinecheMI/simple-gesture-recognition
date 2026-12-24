@@ -29,6 +29,7 @@ All numbers use the integer arithmetic of the chip.
 | 9 | 8 with a wider crop around the hand | 77% ³ | 75% | 1.0% of photos | ❌ Not worth it, see below |
 | 10 | 8 + picture smoothed before looking for the hand | not measured | not measured | – | ✅ **Shipped** (1.1), for noisy pictures |
 | 11 | Wider crop after all, up to three hands per frame, trained on camera-like pictures | not measured | not measured | – | ✅ **Shipped** (1.2), judged with the pretend camera |
+| 12 | 11 with a small CNN and a faster detector | not measured | not measured | – | ✅ **Shipped** (1.3), 8 instead of 2 frames per second |
 
 ¹ Counts only photos where the detector found a hand. From step 3 on, a missed hand counts as wrong.<br>
 ² Three gestures only, so not comparable with the other rows. Not in the chart.<br>
@@ -120,6 +121,30 @@ the person upright and only the hand turned it gave 66% instead of 60%, so it wo
 
 **The open question** is our own photos. In step 9 the wider crop gained nothing on them. The CNN has since learned from upright
 people with only the hand turned, which looks more like our photos, but nobody has checked yet.
+
+### 12 · Make it fast, and first find out how fast it is
+QEMU says nothing about speed, so all we had were guesses: 40 ms for our CNN, about 5 frames per second in all. We taught
+QEMU the timing of the chip: one clock per instruction, and for every access that misses the cache the time the PSRAM needs,
+on a bus that both cores share. Two numbers were fitted to eight times Espressif measured on real chips, and all eight came
+out within 4%. One trap on the way: Espressif's newest figures belong to a newer library than the one for Arduino.
+
+**The guesses were far off.** Version 1.2 needed 500 to 700 ms per frame, so at best 2 frames per second:
+
+| Step | 1.2 | 1.3 | How |
+|---|--:|--:|---|
+| Smooth and shrink the picture | 94 ms | 22 ms | One step instead of two, three colours in one number |
+| Hand detector | 190 ms | 71 ms | 224x160 without grey bars, intermediate results in fast memory, both cores |
+| Crop, per hand | 17 ms | 12 ms | Fewer steps per pixel |
+| Our CNN, per hand | 193 ms | 14 ms | See below |
+| Second look, if unsure | 248 ms | – | Dropped |
+
+**Why the CNN was so slow.** Its last layer has 147 KB of weights and the data cache holds 32 KB. All of them came from the slow
+PSRAM again for every single pixel. The new CNN has wide layers only where they are 1x1, and none has more than 18 KB. It
+learned from the old one and gets the same score on the pictures used for development.
+
+**What the simulation found before a board could.** The networks took each other's fast memory, depending on which was loaded
+first. With only two buffers the camera had to pause. And one thing it cannot see: every line of serial output would have
+held up the picture for 10 ms.
 
 ## Getting it onto the chip
 

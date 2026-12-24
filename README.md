@@ -4,11 +4,11 @@
 
 **Hand gestures recognised entirely on a small camera board. No PC, no cloud.**
 
-[![Version](https://img.shields.io/badge/version-1.2-6a4ce2)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3-6a4ce2)](CHANGELOG.md)
 ![Board](https://img.shields.io/badge/board-ESP32--S3-e7352c)
 ![Camera](https://img.shields.io/badge/camera-OV2640-257de0)
 ![Models](https://img.shields.io/badge/models-INT8-008a17)
-![Firmware](https://img.shields.io/badge/firmware-3.5_MB_of_8_MB-666666)
+![Firmware](https://img.shields.io/badge/firmware-1.9_MB_of_8_MB-666666)
 
 👍 `like` · 👎 `dislike` · ✋ `stop` · 👈 👉 `indexleft` `indexright`
 
@@ -29,9 +29,10 @@ Open the serial monitor at 115200 baud:
 
 ```
 SELFTEST PASS
-READY, free PSRAM ...
+READY, free PSRAM ..., hand detector in fast memory
 FRAME hand 0.82 [101 85 212 196] | cnn like 0.97 | svm like +1.10 | ...
 GESTURE like
+SPEED 8.1 fps, slowest frame 170 ms
 ```
 
 Send `c` or `s` to let the CNN or the SVM decide.
@@ -59,7 +60,8 @@ Messages appear on both the UART port and the S3's native USB port, so either ca
 |---|---|
 | left and right swapped | `HMIRROR 1` in `gesture_cam.ino` |
 | `ERR camera init` | change the pins in `initCamera()` to match your board |
-| `ERR second look` | PSRAM is off, or too small |
+| `ERR hand detector` | PSRAM is off, or too small |
+| `hand detector in SLOW memory` | something else took the fast memory: it works, but at about 5 instead of 8 fps |
 | `SELFTEST FAIL` | the board does not reproduce the PC result: check PSRAM and the espdlx version (1.2.0) |
 | keeps restarting | Flash Mode must be QIO unless the board really has octal flash |
 </details>
@@ -71,16 +73,12 @@ flowchart LR
     A["📷 Camera<br/>320x240"] --> B["Find the hand<br/><i>Espressif detector</i>"]
     B --> C["Describe it<br/><i>our CNN, 128 numbers</i>"]
     C --> D{"Decide<br/><i>CNN or SVM</i>"}
-    D -- "sure" --> F(["Gesture"])
-    D -- "unsure: like, left<br/>or right?" --> E["Second look<br/><i>Espressif gesture network<br/>+ our layer</i>"]
-    E --> F
+    D --> F(["Gesture"])
 ```
 
 - **Two separate deciders.** The CNN layer and the SVM are trained and used separately; you choose which one counts.
 - **Up to three hands per frame.** The detector's best guess is often a face or half a hand. If the first box shows no
   gesture, the next ones get a chance.
-- **Second look.** When the CNN can hardly tell like, left and right apart, a second network, trained on our own photos,
-  picks one of the three. It never adds a gesture.
 - **Three of the last five frames** must agree before `GESTURE` is reported.
 - `indexleft` means **the person's own left**.
 
@@ -88,29 +86,34 @@ flowchart LR
 
 ### In the emulator, with a pretend camera
 
-The complete app on the emulated ESP32-S3, watching people it has never seen through a pretend OV2640 with sensor noise.
-Counted is the `GESTURE` line it prints. 100 gestures and 100 scenes without one per row:
+The complete app on the emulated ESP32-S3, running as fast as the real chip would, watching people it has never seen through
+a pretend OV2640 with sensor noise. Counted is the `GESTURE` line it prints; each gesture is shown for 1.5 seconds.
 
-| | like | dislike | stop | left | right | **all** | false gestures |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| Bright light | 17/20 | 20/20 | 20/20 | 17/20 | 17/20 | **91%** | 4 |
-| Indoor light | 18/20 | 20/20 | 20/20 | 17/20 | 13/20 | **88%** | 1 |
-| Bright, only the hand turned ¹ | 17/20 | 20/20 | 20/20 | 17/20 | 16/20 | **90%** | 5 |
-| Indoor, only the hand turned ¹ | 17/20 | 20/20 | 20/20 | 18/20 | 15/20 | **90%** | 4 |
+*(Being measured.)*
 
-¹ The public photo set has nobody pointing sideways, so raised index fingers are turned: the whole photo in the first
-two rows, only the hand in the last two, which looks more like real pointing. The other pictures are the same.
+¹ The public photo set has nobody pointing sideways, so raised index fingers are turned: the whole photo in the first two
+rows, only the hand in the last two, which looks more like real pointing.
 
-On the 100 gestures used while developing it: 85% and 81%, where version 1.1 had 56% and 56%.
+### Speed
+
+| | frames per second |
+|---|:-:|
+| Version 1.3, first runs | 8.1, slowest frame 170 ms |
+| Version 1.2, for comparison | 1.4 to 2 |
+
+QEMU does not run at the speed of the chip by itself. `tools/timing` counts what every instruction and every access to the slow
+memory costs on the ESP32-S3 and sets the clock accordingly. Checked against Espressif's own measurements on real chips:
+**within 4% for seven networks**, with one core and with two (`tools/chip_speed.py`). To keep to 5 frames a second whatever
+happens, the app looks at no further hand once a frame would take more than 185 ms.
 
 > [!NOTE]
-> **Never run on a physical board so far.** The noise levels are partly assumptions (see `tools/live_sim.py`), and the
-> emulator says nothing about speed.
+> **Never run on a physical board so far.** The noise levels are partly assumptions (see `tools/live_sim.py`). The app prints
+> its real speed every 5 seconds.
 
 ### On our own photos
 
-Version 1.0, each room scored by layers that never saw that room. **1.2 has not been scored on these photos yet:** its CNN
-learned from other people only.
+Version 1.0, each room scored by layers that never saw that room. **1.2 and 1.3 have not been scored on these photos yet:**
+their CNN learned from other people only.
 
 | | CNN | SVM |
 |---|:-:|:-:|
@@ -127,7 +130,8 @@ learned from other people only.
 
 | Version | What changed | New room: crops / full frames |
 |---|---|:-:|
-| **1.2** | Sees the whole pointing finger, tries up to three hands per frame, trained on camera-like pictures | not measured yet |
+| **1.3** | 8 instead of 2 frames per second: smaller CNN, faster hand detection | not measured yet |
+| 1.2 | Sees the whole pointing finger, tries up to three hands per frame, trained on camera-like pictures | not measured yet |
 | 1.1 | Smooths the picture before looking for the hand: finds hands in noisy, dim pictures | not measured yet |
 | 1.0 | CNN trained on 4,324 people, second look for like / left / right | 87% / 74% |
 | 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ² |
@@ -149,20 +153,21 @@ PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Py
 build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
 build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/*.jpg as 320x240 camera frames
 build/simtools/venv/bin/python tools/live_sim.py DIR              # the whole app with a pretend OV2640
+build/simtools/venv/bin/python tools/live_sim.py DIR --chip-speed # the same, as fast as the real chip would be
 ```
 
 <details>
 <summary><b>What it checks</b></summary>
 
 - `firmware/sim_test` includes the unmodified `gesture_cam/pipeline.h` and reads frames from flash instead of a camera.
-- Compared exactly: the detector's six output tensors, box, both crops, the 128 CNN features and the 5,120 of the second
-  look. Scores and decisions: to rounding.
+- Compared exactly: the detector's six output tensors, the boxes, the crop and the 128 CNN features. Scores and decisions:
+  to rounding.
 - It also checks free memory over repeated frames, and that `gesture_cam` stops cleanly when there is no camera.
 - QEMU is built from source with `tools/qemu-esp32s3.patch`, which fixes two instructions in the 20261109 release:
   `EE.LD.ACCX.IP` dropped the sign of negative values (the detector then sees a hand in every frame), and saturating
   additions stopped at -127 instead of -128.
 - `firmware/live_sim` is the unmodified `gesture_cam` app; only the four camera driver calls are replaced.
-- It says nothing about camera image quality, pins, speed or power.
+- It says nothing about camera image quality, pins or power.
 
 It can also run on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
 </details>
@@ -183,12 +188,11 @@ python tools/hagrid_wide.py hagrid-sample-30k-384p.zip
 python tools/train_wide.py
 python tools/make_headers.py
 
-# 2. What both networks see in our photos (delete the two .npz files in data/ first)
+# 2. What the CNN sees in our photos (delete data/own_features.npz first)
 python tools/adapt_layers.py --tight img --frames img/source --frames-mirrored
-python tools/train_on_espressif.py --tight img --frames img/source --frames-mirrored
 
 # 3. The final layers: prints the test on the room left out, then writes them into the firmware
-python tools/fit_layers.py img --write
+python tools/fit_layers.py --write
 ```
 
 Then compile and upload. More photos from new rooms, above all of pointing left and right, help more than any setting.
@@ -200,7 +204,8 @@ Then compile and upload. More photos from new rooms, above all of pointing left 
 | `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
 | `firmware/live_sim` | the whole app with a pretend camera, for the emulator |
-| `models` | the three INT8 networks |
+| `firmware/speed_test` | times single networks, to check the speed of the emulator |
+| `models` | the INT8 networks |
 | `tools` | training, testing, emulator |
 | `release` | firmware ready to flash |
 | `train_rf.py`, `train_mlp_cnn.py`, `gesture_common.py`, `split_dataset.py` | the first, landmark-based version; not used by the firmware |

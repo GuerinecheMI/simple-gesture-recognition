@@ -37,7 +37,7 @@ def build(cli, sketch):
                     f"compiler.cpp.extra_flags=-I{FW / 'gesture_cam'}", str(FW / sketch)], check=True)
 
 
-def qemu(exe, sketch, name, until, timeout, extra=b"", folder=None):
+def qemu(exe, sketch, name, until, timeout, extra=b"", folder=None, args=()):
     """boot a sketch with extra bytes at FRAMES_ADDR; returns the serial output"""
     app = (OUT / (folder or sketch) / f"{sketch}.ino.bin").stat().st_size
     assert 0x10000 + app <= FRAMES_ADDR, "the app reaches into the test frames: raise FRAMES_ADDR here and in sim_test.ino"
@@ -50,7 +50,7 @@ def qemu(exe, sketch, name, until, timeout, extra=b"", folder=None):
     p = subprocess.Popen([exe, "-M", "esp32s3", "-m", "8M", "-display", "none", "-monitor", "none", "-no-reboot",
                           "-drive", f"file={img},if=mtd,format=raw",
                           "-global", "driver=ssi_psram,property=is_octal,value=true",
-                          "-serial", f"file:{log}"], stdin=subprocess.DEVNULL)
+                          "-serial", f"file:{log}", *args], stdin=subprocess.DEVNULL)
     t0 = time.time()
     text = ""
     try:
@@ -98,8 +98,8 @@ def by_id(rows):
     return {int(r[0]): r[1:] for r in rows or []}
 
 
-def compare(d, names, raws, forced, p, look, dec, labels, check):
-    from evaluate import decide, read, wants_look
+def compare(d, names, raws, forced, p, dec, labels, check):
+    from evaluate import decide, read
     from pipeline import DET_THR, MAX_HANDS, from_rgb565, level, square_crop
     none = labels.index("none")
 
@@ -115,26 +115,12 @@ def compare(d, names, raws, forced, p, look, dec, labels, check):
         check("CNN features (128 values)", what, same,
               f"{(g != f).sum()} differ, largest {np.abs(g - f).max():.6f}" if g.shape == f.shape else "missing")
         r = by_id(d.get(f"{kind}_DECIDE")).get(i, ["missing", "nan", "missing", "nan"])
-        final, again = [], []
         for k, layer in enumerate(("CNN", "SVM")):
             c, conf = decide(layer, *dec[layer], f, none)
             check(f"{layer} decision (label, value within 1e-5)", what,
                   r[2 * k] == labels[c] and abs(float(r[2 * k + 1]) - conf) < 1e-5,
                   f"firmware {r[2 * k]} {r[2 * k + 1]}, python {labels[c]} {conf:.6f}")
-            final.append(c)
-            again.append(wants_look(layer, *dec[layer], f, look))
-        x, f = look.features(cam, box)
-        picked, s = look.pick(f)
-        v = by_id(d.get(f"{kind}_LOOK")).get(i, ["missing"] * 8)
-        for stage, g, want in (("second look: crop (128x128x3 int8, CRC)", v[0], f"{zlib.crc32(x.tobytes()):08x}"),
-                               ("second look: network output (5120 values, CRC)", v[1], f"{zlib.crc32(f.tobytes()):08x}")):
-            check(stage, what, g == want, f"firmware {g}, python {want}")
-        # 5120 float additions on the board against double here
-        check("second look: choice and scores within 1e-3", what, v[2] == labels[picked] and
-              np.abs(np.array(v[3:-2], float) - s).max() < 1e-3, f"firmware {v[2:-2]}, python {labels[picked]} {s.round(4)}")
-        want = [labels[picked if a else c] for c, a in zip(final, again)]
-        check("final answer (CNN and SVM)", what, v[-2:] == want, f"firmware {v[-2:]}, python {want}")
-        return [v[-2], r[1], v[-1], r[3]]
+        return r
 
     for i, (name, raw) in enumerate(zip(names, raws)):
         cam = from_rgb565(raw)
@@ -158,7 +144,7 @@ def compare(d, names, raws, forced, p, look, dec, labels, check):
                   f"hand {k}: firmware {' '.join(h)}, python {s:.6f} {b}")
         want = []
         for layer in ("CNN", "SVM"):
-            c, b = read(p, dec, look, cam, layer, none, hands)
+            c, b = read(p, dec, cam, layer, none, hands)
             want += [labels[c], *map(str, b or [0] * 4)]
         got = by_id(d.get("READ")).get(i, ["missing"])
         check("whole frame, first hand with a gesture (CNN and SVM)", name, got == want, f"firmware {got}, python {want}")
@@ -230,11 +216,10 @@ def main():
         for s in ("sim_test", "gesture_cam"):
             build(a.cli, s)
 
-    from evaluate import second_look, weights
+    from evaluate import weights
     from pipeline import Pipeline
     from sim_frames import FORCED, frames, rgb565
     labels, dec = weights()
-    look = second_look()
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", labels)
     fr = {n: rgb565(im) for n, im in (photos(Path(a.photos)) if a.photos else frames()).items()}
     names = list(fr)
@@ -257,7 +242,7 @@ def main():
         print(f"\nrun {k}: {len(batches[k])} frames, {len(forced[k])} given boxes (log: {OUT / f'sim_test_{k}.log'})")
         check("no crash, run completed", f"run {k}", "DONE" in d and not CRASH.search(r.result()), r.result()[-400:])
         check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
-        compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, look, dec, labels, check)
+        compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, dec, labels, check)
         answers.update({batches[k][i]: (r[0], r[5]) for i, r in by_id(d.get("READ")).items()})
         if k == 0 and a.soak:
             soak(d, a.soak, check)

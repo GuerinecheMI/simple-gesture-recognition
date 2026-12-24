@@ -15,18 +15,18 @@
 
 struct Show { uint32_t magic, pictures, holdMs, frameMs, noise, shake; };
 static Show show;
-static uint8_t *picture, *frame;
+static uint8_t *pictures, *picture, *frame;
 static camera_fb_t fb;
-static uint32_t startMs, lastFrame;
-static int shown = -1;
+static uint32_t startMs;
+static int shown = -1, buffers;
 
-static uint32_t rnd() {
+static inline __attribute__((always_inline)) uint32_t rnd() {
   static uint32_t x = 2463534242u;
   x ^= x << 13, x ^= x >> 17, x ^= x << 5;
   return x;
 }
 // v (0..255) with roughly normal noise of show.noise / 10 grey levels, cut to the bits the sensor keeps
-static int noisy(int v, int drop) {
+static inline __attribute__((always_inline)) int noisy(int v, int drop) {
   int n = 0;
   if (show.noise) {
     const uint32_t r = rnd();                                   // four uniform numbers: spread 147.8 around 510
@@ -39,10 +39,12 @@ static int noisy(int v, int drop) {
 static esp_err_t simCameraInit(const camera_config_t *c) {
   if (c->pixel_format != PIXFORMAT_RGB565 || c->frame_size != FRAMESIZE_QVGA) return ESP_ERR_NOT_SUPPORTED;
   ESP_ERROR_CHECK(esp_flash_read(nullptr, &show, FRAMES_ADDR, sizeof show));
+  buffers = c->fb_count;
   if (show.magic != 0x4556494C) return ESP_ERR_NOT_FOUND;
-  picture = (uint8_t *)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
+  pictures = (uint8_t *)heap_caps_malloc(show.pictures * FRAME_BYTES, MALLOC_CAP_SPIRAM);
   frame = (uint8_t *)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
-  return picture && frame ? ESP_OK : ESP_ERR_NO_MEM;
+  if (!pictures || !frame) return ESP_ERR_NO_MEM;
+  return esp_flash_read(nullptr, pictures, FRAMES_ADDR + 4096, show.pictures * FRAME_BYTES);   // now, not while the app is timed
 }
 
 static int simOk(sensor_t *, int) { return 0; }
@@ -53,21 +55,8 @@ static sensor_t *simSensor() {
   return &s;
 }
 
-static camera_fb_t *simFrameGet() {
-  if (!startMs) startMs = millis();
-  uint32_t n;
-  while ((n = (millis() - startMs) / show.frameMs) == lastFrame && shown >= 0) delay(1);   // wait for a new frame
-  lastFrame = n;
-  const uint32_t p = n * show.frameMs / show.holdMs;
-  if (p >= show.pictures) {
-    Serial0.println("LIVE END");
-    for (;;) delay(1000);
-  }
-  if ((int)p != shown) {
-    shown = p;
-    ESP_ERROR_CHECK(esp_flash_read(nullptr, picture, FRAMES_ADDR + 4096 + p * FRAME_BYTES, FRAME_BYTES));
-    Serial0.printf("LIVE PICTURE %u at %u ms\n", (unsigned)p, (unsigned)(millis() - startMs));
-  }
+// Shake and noise. The real camera does this without the processor, so tools/speed.py does not count the time spent here.
+extern "C" __attribute__((noinline)) void simRender() {
   const int s = show.shake, dx = s ? (int)(rnd() % (2 * s + 1)) - s : 0, dy = s ? (int)(rnd() % (2 * s + 1)) - s : 0;
   for (int y = 0; y < 240; y++)
     for (int x = 0; x < 320; x++) {
@@ -78,10 +67,43 @@ static camera_fb_t *simFrameGet() {
       frame[(y * 320 + x) * 2] = o >> 8;
       frame[(y * 320 + x) * 2 + 1] = o & 255;
     }
+}
+
+// The driver (esp32-camera, cam_hal.c) can only begin a picture at the start of a camera frame and into a free buffer. The
+// newest finished picture waits in a queue; a newer one takes its place (CAMERA_GRAB_LATEST).
+static uint32_t frameNo;                       // camera frames so far
+static bool held, capturing;
+static int queued = -1;                        // number of the camera frame waiting for the app
+static void simDriver() {
+  for (const uint32_t now = (millis() - startMs) / show.frameMs; frameNo < now; frameNo++) {
+    if (capturing) queued = frameNo;
+    capturing = buffers - held - (queued >= 0) > 0;
+  }
+}
+
+static camera_fb_t *simFrameGet() {
+  if (!startMs) startMs = millis();
+  for (simDriver(); queued < 0; simDriver()) delay(1);
+  const uint32_t p = queued * show.frameMs / show.holdMs;
+  queued = -1;
+  held = true;
+  if (p >= show.pictures) {
+    Serial0.println("LIVE END");
+    for (;;) delay(1000);
+  }
+  if ((int)p != shown) {
+    shown = p;
+    picture = pictures + p * FRAME_BYTES;
+    Serial0.printf("LIVE PICTURE %u at %u ms\n", (unsigned)p, (unsigned)(millis() - startMs));
+  }
+  simRender();
   fb.buf = frame, fb.len = FRAME_BYTES, fb.width = 320, fb.height = 240, fb.format = PIXFORMAT_RGB565;
   return &fb;
 }
-static void simFrameReturn(camera_fb_t *) {}
+static void simFrameReturn(camera_fb_t *) {
+  simDriver();
+  held = false;
+}
 
 #define esp_camera_init simCameraInit
 #define esp_camera_sensor_get simSensor
