@@ -39,7 +39,7 @@ def main():
     from pipeline import Pipeline
     p = Pipeline(ROOT / "models/espdet_pico_224_224_hand.espdl", ROOT / "models/gesture_cnn.espdl", weights()[0])
     ims = pictures()
-    head = struct.pack("<4s3Ii", b"SIMF", len(ims), 0, 0, p.cls.exp["input"]).ljust(4096, b"\0")    # see sim_test.ino
+    head = struct.pack("<4s3Ii2I", b"SIMF", len(ims), 0, 0, p.cls.exp["input"], 0, 0).ljust(4096, b"\0")    # see sim_test.ino
     OUT.write_bytes(gzip.compress(head + b"".join(map(rgb565, ims.values())), 9, mtime=0))
     print(f"{OUT.relative_to(ROOT)}: {', '.join(ims)} ({OUT.stat().st_size} bytes)")
 

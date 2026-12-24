@@ -32,6 +32,8 @@ SELFTEST PASS
 READY, free PSRAM ...
 FRAME hand 0.82 [101 85 212 196] | cnn like 0.97 | svm like +1.10 | ...
 GESTURE like
+REACTION ... ms
+SPEED camera ... fps | ... answers/s | hand detector ...
 ```
 
 Send `c` or `s` to let the CNN or the SVM decide.
@@ -82,6 +84,7 @@ flowchart LR
 - **Second look.** Our CNN is good at telling *whether* there is a gesture, but takes many pointing fingers for a thumb.
   For like, left and right a second network looks as well and picks one of the three. It never adds a gesture.
 - **Three frames in a row** must agree before `GESTURE` is reported.
+- **Both cores work at once** (`live.h`): one looks for the hand in the next frame while the other judges the last one.
 - `indexleft` means **the person's own left**.
 
 ## 📊 Results
@@ -117,6 +120,41 @@ On our own photos, each room scored by layers that never saw that room:
 
 The whole story, with the attempts that failed, is in **[docs/ITERATIONS.md](docs/ITERATIONS.md)**.
 
+## ⏱ Speed
+
+The goal is at least 5 answers per second. **These are estimates, no board has confirmed them.** They use Espressif's
+published times for this chip (hand detector 129 ms, second look 74 ms) and our own guess for the rest. The board prints
+the real figures as `SPEED` and `REACTION`.
+
+| `LIVE_MODE` in `gesture_cam.ino` | Answers per second | Right gesture reported ¹ | Also a wrong one ¹ | Typical reaction |
+|---|:-:|:-:|:-:|:-:|
+| `ONE_CORE`, as in version 1.0 | about 4 for like / left / right | 124 of 200 | 10 | 0.7 s |
+| **`TWO_CORES`** (default) | **about 7, always** | **134 of 200** | 16 | **0.5 s** |
+| `TWO_CORES`, `STABLE_FRAMES 4` | about 7, always | 125 of 200 | 8 | 0.6 s |
+| `REALTIME` (experiment) | about 12 | 145 of 200 | 33 | 0.6 s |
+
+¹ `tools/live_model.py`: short films made from 240 public photos, of people the CNN was not trained on.
+
+`TWO_CORES` gives exactly the same answers as `ONE_CORE`, frame by frame; the emulator checks this. At its 10 MHz clock the
+camera should deliver about 12 frames per second, so it is not the limit.
+
+## 📷 With a camera-like picture
+
+The OV2640 is softer, noisier and paler than the photos. `tools/camera_look.py` imitates that. **The values are assumed**,
+nobody measured this camera. Same 240 photos, CNN:
+
+| Right answers of 40 | like | dislike | stop | left | right | none |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Clean | 33 | 33 | 33 | 19 | 8 | 36 |
+| Greenish | 29 | 30 | 31 | 7 | 3 | 34 |
+| Warm | 30 | 32 | 31 | 14 | 3 | 30 |
+| Dim light | 23 | 23 | 28 | 4 | 1 | 36 |
+
+Dim light hurts most, because the hand is found less often: **use good light.** The left and right photos are upright ones
+turned on their side, harder than real pointing.
+
+<div align="center"><img src="docs/camera_look.png" alt="Six hands, clean and with the greenish, warm and dim camera look" width="760"></div>
+
 ## 🖥 Simulate it without a board
 
 Runs the compiled firmware in Espressif's QEMU and compares every step with the Python copy, on the same frame bytes.
@@ -127,6 +165,8 @@ sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv 
 PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages (about 13 GB)
 build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
 build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/*.jpg as 320x240 camera frames
+build/simtools/venv/bin/python tools/simulate.py --camera-look    # pictures as they are and with an OV2640-like look
+build/simtools/venv/bin/python tools/live_model.py                # estimated speed and reaction of the three modes
 ```
 
 <details>
@@ -135,6 +175,8 @@ build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/
 - `firmware/sim_test` includes the unmodified `gesture_cam/pipeline.h` and reads frames from flash instead of a camera.
 - Compared exactly: the detector's six output tensors, box, both crops, the 128 CNN features and the 5,120 of the second
   look. Scores and decisions: to rounding.
+- The live test plays 80 moving camera frames (a hand comes in, changes gesture, leaves) in all three modes: same answers
+  from two cores as from one, same gestures reported, every frame handed back, no memory lost.
 - It also checks free memory over repeated frames, and that `gesture_cam` stops cleanly when there is no camera.
 - QEMU is built from source with `tools/qemu-esp32s3.patch`, which fixes two instructions in the 20261109 release:
   `EE.LD.ACCX.IP` dropped the sign of negative values (the detector then sees a hand in every frame), and saturating
@@ -213,7 +255,7 @@ Then compile and upload. More photos from new rooms, above all of pointing left 
 
 | | |
 |---|---|
-| `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
+| `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer, `live.h` spreads it over both cores |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
 | `platformio.ini`, `pio` | the same two sketches for PlatformIO |
 | `wokwi.toml`, `diagram.json` | the Wokwi simulator |

@@ -28,6 +28,7 @@ sys.path[:0] = [str(ROOT / "tools")]
 FW, OUT, SIMTOOLS = ROOT / "firmware", ROOT / "build/sim", ROOT / "build/simtools/bin"
 FQBN = "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=custom,FlashSize=8M,CDCOnBoot=default"
 FLASH_SIZE, FRAMES_ADDR, FRAME_BYTES = 8 << 20, 0x400000, 320 * 240 * 2
+STEP_MS = 80              # the camera's time per frame, estimated: 400,000 clocks at 10 MHz * 2 / 4 (esp32-camera, ov2640.c)
 PER_RUN = (FLASH_SIZE - FRAMES_ADDR - 4096) // FRAME_BYTES
 OUTPUTS = ("score0", "box0", "score1", "box1", "score2", "box2")
 CRASH = re.compile(r"Guru Meditation|Backtrace:|abort\(\)|assert failed|rst:0x(?!1 )|CORRUPT HEAP|Stack canary")
@@ -49,6 +50,7 @@ def built(sketch, pio):
 def qemu(exe, files, name, until, timeout, extra=b""):
     """boot a sketch, files from built(), with extra bytes at FRAMES_ADDR; returns the serial output"""
     app = files[0].stat().st_size
+    assert files[0].read_bytes() in files[1].read_bytes(), f"{files[1]} is older than {files[0]}: build again"
     assert 0x10000 + app <= FRAMES_ADDR, "the app reaches into the test frames: raise FRAMES_ADDR here and in sim_test.ino"
     flash = bytearray(files[1].read_bytes()[:FRAMES_ADDR])
     flash += b"\xff" * (FRAMES_ADDR - len(flash)) + extra
@@ -180,6 +182,54 @@ def soak(d, passes, check):
     check("same results on every pass", "soak", changed == "0", changed)
 
 
+def live_steps(names):
+    """the live test: camera frames in a row as (picture, dx, dy), one every STEP_MS"""
+    i, out = {n: k for k, n in enumerate(names)}, []
+    def show(name, n, x0=0, x1=0):
+        out.extend((i[name], round(x0 + (x1 - x0) * k / max(n - 1, 1)) + (k % 3 - 1), k * 2 % 5 - 2) for k in range(n))
+    show("empty", 4)
+    show("like", 7, 300, 0)              # comes in from the side
+    show("like", 12, 0, 25)              # drifts
+    show("stop", 12, 25, -10)            # another gesture without leaving
+    show("none", 8)
+    show("dislike", 12, 0, 30)
+    show("dislike", 6, 30, 310)          # leaves
+    show("empty", 5)
+    show("indexleft", 14, -15, 15)
+    return out
+
+
+def live(d, steps, check):
+    """two cores against one, and the realtime mode against both"""
+    rows, events, ends = ({}, {}, {})
+    for m, n, *v in d.get("LIVE", []):
+        rows.setdefault(m, {})[int(n)] = v
+    for m, label, n, since in d.get("EVENT", []):
+        events.setdefault(m, []).append((label, int(n), int(since)))
+    for m, *v in d.get("LIVEEND", []):
+        ends[m] = list(map(int, v))
+    one = rows.get("one", {})
+    print(f"  {len(steps)} camera frames, one every {STEP_MS} ms; the emulator's clock is slowed "
+          f"{d.get('SLOW', [['?']])[0][0]} times for the realtime mode")
+    for m, (answers, detections, looks, left, errors, most, internal, psram) in ends.items():
+        print(f"  {m:10s} {answers:3d} answers, {detections:3d} hand searches, {looks:2d} second looks, at most {most} frames "
+              f"in use, free memory {internal} + {psram} | gestures: " + ", ".join(f"{l} (frame {n})" for l, n, _ in events.get(m, [])))
+        check("live: every camera frame handed back once", m, left == errors == 0 and most <= 3, f"{left} kept, {errors} twice, {most} in use")
+    check("live: one core answers every frame", "one", sorted(one) == list(range(len(steps))), str(len(one)))
+    for m in ("two", "two_b"):
+        for n in range(len(steps)):
+            check("live: two cores give the same answer as one, frame by frame", f"{m} frame {n}",
+                  n in one and rows.get(m, {}).get(n) == one[n], f"{rows.get(m, {}).get(n)} instead of {one.get(n)}")
+    want = [e[0] for e in events.get("one", [])]
+    check("live: gestures of the test sequence (one core)", "one", want == ["like", "stop", "dislike", "indexleft"], str(want))
+    for m in ("two", "two_b", "realtime", "realtime_b"):
+        got = [e[0] for e in events.get(m, [])]
+        check("live: same gestures as one core", m, got == want != [], f"{got} instead of {want}")
+    for m in ("two", "realtime"):
+        a, b = ends.get(m, [0])[-2:], ends.get(m + "_b", [1])[-2:]
+        check("live: free memory the same after a second run", m, a == b, f"{a} then {b}")
+
+
 def photos(folder):
     """{class/file: 320x240 RGB}: the middle of each photo in the camera's 4:3 shape, brought down to its resolution"""
     import cv2
@@ -252,9 +302,20 @@ def main():
     # the forced boxes run in the batch that holds their frame, the memory test in the batch with most hands
     forced = [[(b.index(n), box) for n, box in FORCED if n in b and not (a.photos or a.camera_look)] for b in batches]
 
+    steps = [[] for _ in batches]
+    if not (a.photos or a.camera_look):         # the live test: a run of its own
+        ims = {**pictures(), "empty": np.full((240, 320, 3), (190, 190, 186), np.uint8)}
+        fr.update({"live/" + n: rgb565(im) for n, im in ims.items()})
+        batches.append(["live/" + n for n in ims])
+        forced.append([])
+        steps.append(live_steps(ims))
+
     def image(k):
-        head = struct.pack("<4s3Ii", b"SIMF", len(batches[k]), len(forced[k]), 0 if k else a.soak, p.cls.exp["input"])
+        head = struct.pack("<4s3Ii2I", b"SIMF", len(batches[k]), len(forced[k]), 0 if k else a.soak, p.cls.exp["input"],
+                           len(steps[k]), STEP_MS)
         head += b"".join(struct.pack("<5i", f, *b) for f, b in forced[k])
+        head += b"".join(struct.pack("<3i", *s) for s in steps[k])
+        assert len(head) <= 4096
         return head.ljust(4096, b"\0") + b"".join(fr[n] for n in batches[k])
 
     check, answers = Check(), {}
@@ -269,6 +330,8 @@ def main():
         check("selfTest()", f"run {k}", d.get("SELFTEST") == [["PASS"]], str(d.get("SELFTEST")))
         compare(d, batches[k], [fr[n] for n in batches[k]], forced[k], p, look, dec, labels, check)
         answers.update({batches[k][i]: r[-2:] for i, r in by_id(d.get("DET_LOOK")).items()})
+        if steps[k]:
+            live(d, steps[k], check)
         if k == 0 and a.soak:
             soak(d, a.soak, check)
     if a.photos or a.camera_look:
