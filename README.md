@@ -4,7 +4,7 @@
 
 **Hand gestures recognised entirely on a small camera board. No PC, no cloud.**
 
-[![Version](https://img.shields.io/badge/version-1.0-6a4ce2)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1-6a4ce2)](CHANGELOG.md)
 ![Board](https://img.shields.io/badge/board-ESP32--S3-e7352c)
 ![Camera](https://img.shields.io/badge/camera-OV2640-257de0)
 ![Models](https://img.shields.io/badge/models-INT8-008a17)
@@ -90,9 +90,9 @@ On our own photos, each room scored by layers that never saw that room:
 
 | | CNN | SVM |
 |---|:-:|:-:|
-| **All photos** (2,192) | **83.9%** | 81.8% |
-| Hand crops (1,642) | 87.1% | 85.0% |
-| **Full camera frames, start to finish** (550) | **74.4%** | 72.5% |
+| **Full camera frames, start to finish** (550): what the board sees | **74.4%** | 72.5% |
+| Hand crops (1,642): the hand already cut out | 87.1% | 85.0% |
+| Both together (2,192) | 83.9% | 81.8% |
 | False gesture, whole photos without a hand (601) | 1.3% | 1.3% |
 
 | Full frames, CNN | stop | dislike | like | left | right |
@@ -100,13 +100,28 @@ On our own photos, each room scored by layers that never saw that room:
 | Right | 97% | 78% | 70% | 64% | 62% |
 
 > [!NOTE]
-> **Expect about 74% on the board, not 84%:** most of the photos are ready-made hand crops, which are easier. The settings
+> **Expect about 74% on the board, not 84%:** most of the photos are ready-made hand crops, which are easier. These
+> numbers are from version 1.0; 1.1 has the same networks, but has not been scored on our photos yet. The settings
 > were chosen on these same photos, and the shipped layers learned from both rooms, so a third room is needed for an
 > unbiased figure. **Everything ran in an emulator so far, never on a physical board.**
 
+### With a pretend camera
+
+The complete app on the emulated ESP32-S3, watching 40 gestures of strangers through a pretend OV2640 with sensor noise.
+Counted is the `GESTURE` line it prints:
+
+| | clean | bright | indoor | dim | false, of 40 scenes |
+|---|:-:|:-:|:-:|:-:|:-:|
+| 1.0 | 29 | 25 | 17 | 0 | at most 1 |
+| **1.1** | 28 | 22 | **23** | **14** | at most 1 |
+
+Strangers' pointing is the weak spot: at most 4 of 8 for left and 3 of 8 for right with 1.1. The noise levels are partly
+assumptions, see `tools/live_sim.py`.
+
 | Version | What changed | New room: crops / full frames |
 |---|---|:-:|
-| **1.0** | CNN trained on 4,324 people, second look for like / left / right | **87% / 74%** |
+| **1.1** | Smooths the picture before looking for the hand: finds hands in noisy, dim pictures | not measured yet |
+| 1.0 | CNN trained on 4,324 people, second look for like / left / right | 87% / 74% |
 | 0.3 | Same light and contrast for every crop, emulator | 54% / 40% ¹ |
 | 0.2 | First version entirely on the board | 30% / 7% ¹ |
 | 0.1 | Landmark models in Python | – |
@@ -125,6 +140,7 @@ sudo apt-get install -y build-essential git ninja-build pkg-config python3-venv 
 PYTHON=python3.12 tools/setup_sim.sh                 # once: toolchain, QEMU, Python packages (about 13 GB)
 build/simtools/venv/bin/python tools/simulate.py     # build, run, compare
 build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/*.jpg as 320x240 camera frames
+build/simtools/venv/bin/python tools/live_sim.py DIR              # the whole app with a pretend OV2640
 ```
 
 <details>
@@ -137,6 +153,7 @@ build/simtools/venv/bin/python tools/simulate.py --photos DIR     # DIR/<class>/
 - QEMU is built from source with `tools/qemu-esp32s3.patch`, which fixes two instructions in the 20261109 release:
   `EE.LD.ACCX.IP` dropped the sign of negative values (the detector then sees a hand in every frame), and saturating
   additions stopped at -127 instead of -128.
+- `firmware/live_sim` is the unmodified `gesture_cam` app; only the four camera driver calls are replaced.
 - It says nothing about camera image quality, pins, speed or power.
 
 It can also run on GitHub: *Actions > Simulate firmware > Run workflow* (the button appears once the workflow is on `main`).
@@ -174,6 +191,7 @@ Then compile and upload. More photos from new rooms, above all of pointing left 
 |---|---|
 | `firmware/gesture_cam` | the sketch; `pipeline.h` holds everything from frame to answer |
 | `firmware/sim_test` | the same pipeline on stored frames, for the emulator |
+| `firmware/live_sim` | the whole app with a pretend camera, for the emulator |
 | `models` | the three INT8 networks |
 | `tools` | training, testing, emulator |
 | `release` | firmware ready to flash |

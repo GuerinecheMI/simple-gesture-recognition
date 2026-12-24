@@ -25,10 +25,13 @@ All numbers use the integer arithmetic of the chip.
 | 5 | The same, less cautious and looking twice | 85% | 77% | **41%** of crops | ❌ Rejected: sees gestures everywhere |
 | 6 | Our CNN trained on 4,324 other people | 60% | 50% | 0.2% of photos | Almost no false gestures, pointing fails |
 | 7 | 6 + our photos in the last layers | 87% | 62% | 1.3% of photos | Good crops, pointing still weak on full frames |
-| 8 | **7 + second look for like / left / right** | **87%** | **74%** | 1.3% of photos | ✅ **Shipped** |
+| 8 | **7 + second look for like / left / right** | **87%** | **74%** | 1.3% of photos | ✅ **Shipped** (1.0) |
+| 9 | 8 with a wider crop around the hand | 77% ³ | 75% | 1.0% of photos | ❌ Not worth it, see below |
+| 10 | 8 + picture smoothed before looking for the hand | not measured | not measured | – | ✅ **Shipped** (1.1), for noisy pictures |
 
 ¹ Counts only photos where the detector found a hand. From step 3 on, a missed hand counts as wrong.<br>
-² Three gestures only, so not comparable with the other rows. Not in the chart.
+² Three gestures only, so not comparable with the other rows. Not in the chart.<br>
+³ Our crops end just around the hand, so the wider crop shows black there. Only the full frames are a fair test.
 
 *False gestures*: "crops" are cuttings without a gesture that skip the detector; "photos" are whole pictures without a
 hand, which is what the board would see. The two cannot be compared with each other.
@@ -74,6 +77,25 @@ those three, it cannot add false gestures.
 |---|:-:|:-:|:-:|:-:|:-:|
 | Before | 97% | 78% | 81% | 21% | 31% |
 | After | 97% | 78% | 70% | **64%** | **62%** |
+
+### 9 · A wider crop looked great on strangers only
+On public photos the detector cut off the pointing finger in 97 of 126 cases. A CNN with a wider crop got 80%
+of the pointing right there instead of 57%. On our own full frames it reached 8% for left and 58% for right by itself, and
+with the second look 75% overall, one point more than before. Strangers' photos misled us again.
+
+### 10 · Watch through a camera, not at photos
+We gave the unchanged app a pretend OV2640 in the emulator. With noise added it saw almost nothing. Tested one by one,
+colours, contrast, softness, dark corners and the INT8 conversion made hardly any difference; noise did:
+
+| 60 hands, noise of 8 grey levels | hands found |
+|---|:-:|
+| No noise | 57 |
+| As in 1.0: the picture is shrunk by picking single pixels, which keeps all the noise | 28 |
+| Shrunk by averaging instead | 48 |
+| **Smoothed first, then shrunk as before (1.1)** | **56** |
+
+It is not a bug: the detector is sensitive to noise, and picking single pixels is simply the fast way to shrink a picture.
+The OV2640 datasheet (40 dB) means about 2.5 grey levels in good light, so 8 stands for poor light.
 
 ## Getting it onto the chip
 
